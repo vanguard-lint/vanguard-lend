@@ -97,6 +97,16 @@ vanguard lend audit
 
 The server keeps running until you stop it with `vanguard lend server stop` or the computer shuts down. The next command after that starts it again.
 
+## Web page
+
+```sh
+vanguard lend ui
+```
+
+This opens a page for services, credentials, logs, agents and sessions. Log in with the operator password. The page also lists hosts that the proxy refused, so you can allow one without writing the rule by hand.
+
+A change on the page is in force at once and is stored in the vault. It does not touch a `rules.yaml` in your project; download the current file from Settings to update that copy.
+
 ## Defaults for a directory
 
 Save this as `lend.yaml` in your project:
@@ -145,6 +155,7 @@ An `allow` rule without `inject` forwards the request as the agent wrote it. Rul
 | `vanguard lend server` | Run the server in this terminal. |
 | `vanguard lend server stop` | Stop the server and end all sessions. |
 | `vanguard lend status` | Check that the server is running. |
+| `vanguard lend ui` | Open the web page. |
 | `vanguard lend secret set\|list\|delete` | Manage secrets. |
 | `vanguard lend rule apply\|show\|test` | Manage rules. |
 | `vanguard lend run [--agent NAME] [-- COMMAND]` | Start an agent behind the proxy. |

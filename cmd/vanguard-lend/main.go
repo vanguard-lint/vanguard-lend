@@ -62,7 +62,7 @@ func rootCmd() *cobra.Command {
 		addr = defaultAPI
 	}
 	root.PersistentFlags().String("addr", addr, "API address of the server; loopback only (env VANGUARD_LEND_ADDR)")
-	root.AddCommand(serverCmd(), statusCmd(), secretCmd(), ruleCmd(), runCmd(), sessionCmd(), auditCmd())
+	root.AddCommand(serverCmd(), statusCmd(), uiCmd(), secretCmd(), ruleCmd(), runCmd(), sessionCmd(), auditCmd())
 	return root
 }
 

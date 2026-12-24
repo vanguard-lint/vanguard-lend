@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/vanguard-lint/vanguard-lend/internal/rule"
 	"github.com/vanguard-lint/vanguard-lend/internal/session"
 	"github.com/vanguard-lint/vanguard-lend/internal/vault"
+	"github.com/vanguard-lint/vanguard-lend/internal/web"
 )
 
 const (
@@ -29,6 +31,7 @@ const (
 	rulesKey   = "rules"
 	caKey      = "ca"
 	emptyRules = "version: 1\nrules: []\n"
+	loginTTL   = 2 * time.Hour
 )
 
 // Server owns the vault, the active rules and the live sessions.
@@ -37,6 +40,7 @@ type Server struct {
 
 	vault     *vault.Vault
 	sessions  *session.Manager
+	logins    *session.Manager // operators signed in to the web page
 	ca        *ca.Authority
 	rules     atomic.Pointer[rule.Set]
 	proxyAddr string
@@ -48,7 +52,7 @@ type Server struct {
 
 // New loads rules and the CA from an unlocked vault.
 func New(ctx context.Context, v *vault.Vault, logger *log.Logger) (*Server, error) {
-	s := &Server{vault: v, sessions: session.NewManager(), log: logger, stop: make(chan struct{}, 1)}
+	s := &Server{vault: v, sessions: session.NewManager(), logins: session.NewManager(), log: logger, stop: make(chan struct{}, 1)}
 	raw, err := v.GetSealed(ctx, rulesKey)
 	if errors.Is(err, vault.ErrNotFound) {
 		raw, err = []byte(emptyRules), nil
@@ -137,11 +141,12 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 	return err
 }
 
-// Handler returns the API routes. Health, the public CA certificate and
-// starting a session are open; closing a session needs its own token; the
-// rest needs the operator password.
+// Handler returns the API routes and the web page. The page, health, the
+// public CA certificate and starting a session are open; closing a session
+// needs its own token; the rest needs the operator password or a login.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	web.Register(mux)
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("GET /v1/ca", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-pem-file")
@@ -149,17 +154,23 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/sessions", s.createSession)
 	mux.HandleFunc("DELETE /v1/session", s.closeOwnSession)
+	mux.HandleFunc("DELETE /v1/login", s.logout)
 	for route, h := range map[string]http.HandlerFunc{
-		"GET /v1/secrets":           s.listSecrets,
-		"PUT /v1/secrets/{name}":    s.setSecret,
-		"DELETE /v1/secrets/{name}": s.deleteSecret,
-		"GET /v1/rules":             s.showRules,
-		"PUT /v1/rules":             s.applyRules,
-		"POST /v1/rules/test":       s.testRules,
-		"GET /v1/sessions":          s.listSessions,
-		"DELETE /v1/sessions/{id}":  s.revokeSession,
-		"GET /v1/audit":             s.audit,
-		"POST /v1/shutdown":         s.shutdown,
+		"GET /v1/secrets":               s.listSecrets,
+		"PUT /v1/secrets/{name}":        s.setSecret,
+		"DELETE /v1/secrets/{name}":     s.deleteSecret,
+		"GET /v1/rules":                 s.showRules,
+		"PUT /v1/rules":                 s.applyRules,
+		"POST /v1/rules/test":           s.testRules,
+		"GET /v1/rules/items":           s.listRules,
+		"POST /v1/rules/items":          s.editRule,
+		"PUT /v1/rules/items/{name}":    s.editRule,
+		"DELETE /v1/rules/items/{name}": s.editRule,
+		"GET /v1/sessions":              s.listSessions,
+		"DELETE /v1/sessions/{id}":      s.revokeSession,
+		"GET /v1/audit":                 s.audit,
+		"POST /v1/shutdown":             s.shutdown,
+		"POST /v1/login":                s.login,
 	} {
 		mux.Handle(route, s.operator(h))
 	}
@@ -176,6 +187,14 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) operator(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token, ok := bearer(r); ok {
+			if s.logins.Lookup(token) == nil {
+				fail(w, http.StatusUnauthorized, errSignedOut)
+				return
+			}
+			next(w, r)
+			return
+		}
 		_, password, ok := r.BasicAuth()
 		if !ok || !s.vault.CheckPassword(password) {
 			fail(w, http.StatusUnauthorized, vault.ErrWrongPassword)
@@ -183,6 +202,40 @@ func (s *Server) operator(next http.HandlerFunc) http.Handler {
 		}
 		next(w, r)
 	})
+}
+
+var errSignedOut = errors.New("signed out; log in again")
+
+func bearer(r *http.Request) (string, bool) {
+	return strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+// Login lets the web page act as the operator until it expires. The page
+// sends it in a header: a cookie would also reach every other server on this
+// machine, because browsers do not separate cookies by port.
+type Login struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if _, ok := bearer(r); ok {
+		fail(w, http.StatusUnauthorized, errors.New("a login needs the operator password"))
+		return
+	}
+	token, l := s.logins.Create("operator", loginTTL)
+	send(w, http.StatusCreated, Login{token, l.ExpiresAt})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	token, _ := bearer(r)
+	l := s.logins.Lookup(token)
+	if l == nil {
+		fail(w, http.StatusUnauthorized, errSignedOut)
+		return
+	}
+	s.logins.Revoke(l.ID)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Health describes a running server.
@@ -231,7 +284,7 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if slices.Contains(s.rules.Load().Secrets(""), name) {
-		fail(w, http.StatusConflict, fmt.Errorf("%s is used by a rule; apply rules without it first", name))
+		fail(w, http.StatusConflict, fmt.Errorf("%s is used by a rule; remove it from the rules first", name))
 		return
 	}
 	switch err := s.vault.DeleteSecret(r.Context(), name); {
@@ -244,11 +297,16 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) showRules(w http.ResponseWriter, r *http.Request) {
-	raw, err := s.vault.GetSealed(r.Context(), rulesKey)
+func (s *Server) ruleFile(ctx context.Context) ([]byte, error) {
+	raw, err := s.vault.GetSealed(ctx, rulesKey)
 	if errors.Is(err, vault.ErrNotFound) {
-		raw, err = []byte(emptyRules), nil
+		return []byte(emptyRules), nil
 	}
+	return raw, err
+}
+
+func (s *Server) showRules(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.ruleFile(r.Context())
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -257,19 +315,59 @@ func (s *Server) showRules(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+func (s *Server) listRules(w http.ResponseWriter, _ *http.Request) {
+	send(w, http.StatusOK, append([]rule.Rule{}, s.rules.Load().Rules...))
+}
+
 func (s *Server) applyRules(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.activate(w, r, raw)
+}
+
+// editRule adds, replaces or removes one rule in the stored rule file.
+func (s *Server) editRule(w http.ResponseWriter, r *http.Request) {
+	var in *rule.Rule
+	if r.Method != http.MethodDelete {
+		in = &rule.Rule{}
+		if err := receive(r, in); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	raw, err := s.ruleFile(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	raw, err = rule.Edit(raw, r.PathValue("name"), in)
+	switch {
+	case errors.Is(err, rule.ErrNoRule):
+		fail(w, http.StatusNotFound, err)
+	case errors.Is(err, rule.ErrRuleExists):
+		fail(w, http.StatusConflict, err)
+	case err != nil:
+		fail(w, http.StatusBadRequest, err)
+	default:
+		s.activate(w, r, raw)
+	}
+}
+
+// activate stores a rule file and makes it the one in force. The caller holds
+// writeMu.
+func (s *Server) activate(w http.ResponseWriter, r *http.Request, raw []byte) {
 	set, err := rule.Parse(raw)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	stored, err := s.vault.Secrets(r.Context())
 	if err != nil {
 		s.internal(w, err)

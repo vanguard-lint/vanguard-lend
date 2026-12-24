@@ -50,25 +50,25 @@ type Upstream struct {
 
 // Rule matches a request on every listed dimension.
 type Rule struct {
-	Name    string   `yaml:"name"`
-	Agents  []string `yaml:"agents"`
-	Schemes []string `yaml:"schemes,omitempty"`
-	Hosts   []string `yaml:"hosts"`
-	Methods []string `yaml:"methods"`
-	Paths   []string `yaml:"paths"`
-	Effect  string   `yaml:"effect"`
-	Inject  *Inject  `yaml:"inject,omitempty"`
+	Name    string   `yaml:"name" json:"name"`
+	Agents  []string `yaml:"agents" json:"agents"`
+	Schemes []string `yaml:"schemes,omitempty" json:"schemes,omitempty"`
+	Hosts   []string `yaml:"hosts" json:"hosts"`
+	Methods []string `yaml:"methods" json:"methods"`
+	Paths   []string `yaml:"paths" json:"paths"`
+	Effect  string   `yaml:"effect" json:"effect"`
+	Inject  *Inject  `yaml:"inject,omitempty" json:"inject,omitempty"`
 
 	hosts []hostPattern
 }
 
 // Inject names the secret the proxy attaches and the header that carries it.
 type Inject struct {
-	Type     string `yaml:"type"`
-	Secret   string `yaml:"secret"`
-	Username string `yaml:"username,omitempty"`
-	Header   string `yaml:"header,omitempty"`
-	Prefix   string `yaml:"prefix,omitempty"`
+	Type     string `yaml:"type" json:"type"`
+	Secret   string `yaml:"secret" json:"secret"`
+	Username string `yaml:"username,omitempty" json:"username,omitempty"`
+	Header   string `yaml:"header,omitempty" json:"header,omitempty"`
+	Prefix   string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 }
 
 // Request is the part of an HTTP request that rules can see.

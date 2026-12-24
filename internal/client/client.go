@@ -143,6 +143,15 @@ func (c *Client) StartSession(ctx context.Context, agent string, ttl time.Durati
 		server.SessionRequest{Agent: agent, TTLSeconds: int(ttl / time.Second)})
 }
 
+// Page returns the address of the web page. A server from before the page
+// existed is an error.
+func (c *Client) Page(ctx context.Context) (string, error) {
+	if _, err := c.call(ctx, "", http.MethodGet, "/", nil); err != nil {
+		return "", fmt.Errorf("the running server has no web page; stop it with `vanguard lend server stop` and try again: %w", err)
+	}
+	return "http://" + c.addr + "/", nil
+}
+
 // CloseSession ends the session that owns token.
 func (c *Client) CloseSession(ctx context.Context, token string) error {
 	_, err := c.call(ctx, token, http.MethodDelete, "/v1/session", nil)

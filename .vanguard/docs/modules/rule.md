@@ -19,6 +19,7 @@ Parses the rule file and decides each request. It does no I/O.
 - `Set.HasAgent(agent)` tells whether an allow rule names the agent [rule.go:HasAgent].
 - `Set.Secrets(agent)` lists the secret names in use; an empty agent selects all rules [rule.go:Secrets].
 - `Set.Roots(host, port)` returns the private authorities listed for a destination, or nil [rule.go:Roots].
+- `Edit(raw, name, rule)` adds, replaces or removes one rule in a rule file; the caller parses the result [edit.go:Edit].
 - `ValidSecretName(name)` rejects malformed names and names of common environment variables [rule.go:ValidSecretName].
 
 ## Invariants
@@ -28,6 +29,7 @@ Parses the rule file and decides each request. It does no I/O.
 - A secret is attached only by an allow rule limited to HTTPS [rule.go:validInject].
 - Deny rules win and ignore letter case in paths [rule.go:Decide, rule.go:matches].
 - All readings of a path must lead to the same rule [rule.go:Decide, path.go:pathViews].
+- `Edit` keeps the other rules, their order and their comments [edit.go:Edit].
 
 ## Side effects
 
@@ -35,4 +37,4 @@ Parses the rule file and decides each request. It does no I/O.
 
 ## Verification
 
-`rule_test.go` covers matching, path spellings, rule order and rejected files.
+`rule_test.go` covers matching, path spellings, rule order and rejected files. `edit_test.go` covers changes to one rule.
