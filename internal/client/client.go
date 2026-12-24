@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,7 +19,10 @@ import (
 	"github.com/vanguard-lint/vanguard-lend/internal/vault"
 )
 
-// ErrNoServer means that nothing answers at the API address.
+// healthTimeout is short because a server answers at once when it is ready.
+const healthTimeout = 5 * time.Second
+
+// ErrNoServer means that nothing listens at the API address.
 var ErrNoServer = errors.New("no server")
 
 // Client talks to one server. Password may stay empty for open routes.
@@ -46,8 +50,12 @@ func (c *Client) call(ctx context.Context, password, method, path string, body [
 		req.SetBasicAuth("operator", password)
 	}
 	resp, err := c.http.Do(req)
-	if err != nil {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
 		return nil, fmt.Errorf("%w at %s; start one with `vanguard lend server`: %w", ErrNoServer, c.addr, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the server at %s does not answer; it may be waiting for its password in another terminal: %w", c.addr, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -82,6 +90,8 @@ func fetch[T any](c *Client, ctx context.Context, method, path string, in any) (
 
 // Health describes the server. It needs no password.
 func (c *Client) Health(ctx context.Context) (server.Health, error) {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
 	return fetch[server.Health](c, ctx, http.MethodGet, "/v1/health", nil)
 }
 

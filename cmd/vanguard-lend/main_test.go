@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,8 +129,9 @@ func TestCommandLine(t *testing.T) {
 func TestBackgroundServer(t *testing.T) {
 	home := t.TempDir()
 	addr := "VANGUARD_LEND_ADDR=" + freeAddr(t)
-	env := append(os.Environ(), roleEnv+"=cli", "HOME="+home, "USERPROFILE="+home,
-		addr, "VANGUARD_LEND_PROXY_ADDR="+freeAddr(t))
+	// Clip makes the two appends below copy instead of sharing one array.
+	env := slices.Clip(append(os.Environ(), roleEnv+"=cli", "HOME="+home, "USERPROFILE="+home,
+		addr, "VANGUARD_LEND_PROXY_ADDR="+freeAddr(t)))
 	c := cli{t: t, env: append(env, launch.PasswordEnv+"=correct horse battery")}
 	wrong := cli{t: t, env: append(env, launch.PasswordEnv+"=not the password")}
 	t.Cleanup(func() { _ = c.command("server", "stop").Run() })
@@ -188,6 +190,24 @@ func TestBackgroundServer(t *testing.T) {
 		}
 	}
 	c.run(0, "", "server", "stop")
+}
+
+// A foreground server binds its port before it asks for the password.
+func TestServerWaitingForItsPassword(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	home := t.TempDir()
+	c := cli{t: t, env: append(os.Environ(), roleEnv+"=cli", "HOME="+home, "USERPROFILE="+home,
+		"VANGUARD_LEND_ADDR="+l.Addr().String(), launch.PasswordEnv+"=correct horse battery")}
+	if out := c.run(1, "", "rule", "show"); !strings.Contains(out, "waiting for its password") {
+		t.Fatalf("output = %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".vanguard")); err == nil {
+		t.Fatal("a second server was started")
+	}
 }
 
 func TestProjectFile(t *testing.T) {
