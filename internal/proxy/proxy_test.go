@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -315,8 +317,9 @@ func TestRevokingStopsAnOpenResponse(t *testing.T) {
 		t.Fatalf("stream = %q, %v", line, err)
 	}
 	f.sessions.Revoke(f.session.ID)
-	if _, err := br.ReadString('\n'); err == nil {
-		t.Fatal("the stream survived revocation")
+	// The client's own timeout also ends the stream and proves nothing.
+	if _, err := br.ReadString('\n'); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the stream survived revocation: %v", err)
 	}
 }
 
@@ -345,6 +348,39 @@ func TestEchoedSecretIsMasked(t *testing.T) {
 				t.Fatalf("%s leaked the secret: %s", path, seen)
 			}
 		}
+	}
+}
+
+// Go forwards 1xx responses without calling ModifyResponse.
+func TestInterimResponseDoesNotLeak(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		_, _ = io.WriteString(w, "done")
+	})
+	var interim []string
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		Got1xxResponse: func(code int, h textproto.MIMEHeader) error {
+			interim = append(interim, fmt.Sprint(code, h))
+			return nil
+		},
+	})
+	req, err := http.NewRequestWithContext(ctx, "GET", f.upstream+"/v1/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "done" {
+		t.Fatalf("got %d %q %v", resp.StatusCode, body, err)
+	}
+	if len(interim) != 0 {
+		t.Fatalf("interim responses reached the agent: %v", interim)
 	}
 }
 

@@ -244,8 +244,24 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, s *session.Sessi
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.Context(), cancel)()
+	if d.Inject != nil {
+		w = finalOnly{w}
+	}
 	p.upstream(t, d.Inject, value, id).ServeHTTP(w, r.WithContext(ctx))
 }
+
+// finalOnly drops interim (1xx) responses. ReverseProxy forwards them without
+// calling ModifyResponse, so their headers would skip the masking.
+type finalOnly struct{ http.ResponseWriter }
+
+func (w finalOnly) WriteHeader(status int) {
+	if status >= 200 {
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+// Unwrap lets http.ResponseController reach Flush.
+func (w finalOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (p *Proxy) upstream(t target, in *rule.Inject, value string, id int64) *httputil.ReverseProxy {
 	finish := func(status int) {
