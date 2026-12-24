@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./... -timeout 300s
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # staleness is attributed to commits
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install vanguard
+        run: |
+          npm install -g @vanguard-lint/vanguard-spec
+          find "$(npm root -g)/@vanguard-lint" -path '*/bin/vanguard' -exec chmod +x {} +
+      - run: vanguard check --format json
+
+  commit-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate commit messages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # The first push has no base, and a force push can lose it.
+          git cat-file -e "$BASE^{commit}" 2>/dev/null && range="$BASE..$HEAD" || range="$HEAD"
+          rc=0
+          for sha in $(git rev-list "$range"); do
+            git log -1 --format=%B "$sha" > /tmp/message
+            sh .githooks/commit-msg /tmp/message || rc=1
+          done
+          exit $rc

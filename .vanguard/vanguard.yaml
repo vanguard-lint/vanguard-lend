@@ -1,0 +1,10 @@
+# vanguard store — vanguard-lend specification configuration
+version: 1
+discovery:
+  include:
+    - "**/*.md"
+bindings:
+  go-tests:
+    cmd: ["go", "test", "./..."]
+    cwd: "target"
+    timeout: "300s"

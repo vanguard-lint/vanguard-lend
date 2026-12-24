@@ -1,0 +1,21 @@
+# golangci-lint configuration.
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+  exclusions:
+    presets: [std-error-handling]
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comments are enforced by review, not lint
+
+formatters:
+  enable:
+    - gofmt

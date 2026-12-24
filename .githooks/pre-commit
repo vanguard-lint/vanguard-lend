@@ -1,0 +1,35 @@
+#!/bin/sh
+# Blocks secrets, unformatted Go, failing tests and a broken document store.
+# Enable once per clone: git config core.hooksPath .githooks
+set -eu
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "pre-commit: BLOCKED - $1 is not installed" >&2
+    echo "  Install: $2" >&2
+    exit 1
+  }
+}
+need gitleaks "go install github.com/zricethezav/gitleaks/v8@latest"
+need vanguard "npm install -g @vanguard-lint/vanguard-spec"
+
+gitleaks protect --staged -c .gitleaks.toml --redact --no-banner
+
+unformatted=$(gofmt -l cmd internal)
+[ -z "$unformatted" ] || {
+  echo "pre-commit: BLOCKED - run gofmt -w on:" >&2
+  echo "$unformatted" >&2
+  exit 1
+}
+go vet ./...
+go test ./...
+
+# Exit bit 1 is a structure error. Stale and dirty documents are expected
+# before a human runs `vanguard observe`.
+rc=0
+vanguard check --format json >/dev/null || rc=$?
+[ $((rc & 1)) -eq 0 ] || {
+  echo "pre-commit: BLOCKED - vanguard structure error (exit $rc)" >&2
+  vanguard check --format text >&2
+  exit 1
+}

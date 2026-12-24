@@ -1,0 +1,30 @@
+#!/bin/sh
+# Validates one commit message against .vanguard/rules/git-commit-message.md.
+# CI runs this same file on every pushed commit.
+# Enable once per clone: git config core.hooksPath .githooks
+
+subject=$(head -n 1 "$1" | tr -d '\r')
+case "$subject" in "Merge "*) exit 0 ;; esac
+
+types='spec|feat|fix|test|refactor|perf|build|ci|docs|style|chore|revert'
+scopes='rule|redact|vault|ca|session|proxy|server|client|launch|cli|infra|readme|vanguard'
+
+fail() {
+  echo "commit message rejected by .vanguard/rules/git-commit-message.md:" >&2
+  echo "  $subject" >&2
+  echo "  $1" >&2
+  exit 1
+}
+
+echo "$subject" | grep -Eq "^($types)(\(($scopes)\))?: [a-z0-9]" ||
+  fail "expected <type>(<scope>)?: <lowercase subject>"
+# Count characters, not bytes: drop UTF-8 continuation bytes first.
+len=$(printf '%s' "$subject" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' ')
+[ "$len" -le 72 ] || fail "the subject has $len characters (limit 72)"
+case "$subject" in *.) fail "the subject must not end with a period" ;; esac
+
+body=$(tail -n +2 "$1" | grep -Ev '^(#|Co-Authored-By:|Signed-off-by:)' | grep -c '[^[:space:]]')
+case "$subject" in
+  spec*|feat*) [ "$body" -gt 0 ] || fail "spec and feat need a body that says why" ;;
+esac
+exit 0

@@ -1,0 +1,16 @@
+# build output
+/dist/
+/vanguard-lend
+*.exe
+
+# runtime data; .gitleaks.toml is the gate, this is a second layer
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+
+# editor and OS files
+.vscode/
+.idea/
+.DS_Store
