@@ -36,7 +36,7 @@ Both speak plain HTTP and carry the operator password or session tokens. The ser
 
 ## Starting and stopping the server
 
-A command that needs the operator password starts the server when nothing listens on the API address. `status` and `server stop` never start it.
+A command that needs the operator password starts the server when nothing listens on the API address. `status` and `server stop` never start it. If something listens there but gives no answer within 5 seconds, the command fails and starts nothing.
 
 1. The command asks for the operator password. If no vault exists, it asks for a new password twice.
 2. It starts `vanguard-lend server` as a background process and passes the password through standard input, so the password is absent from arguments and environment.
