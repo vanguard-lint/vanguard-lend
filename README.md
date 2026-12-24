@@ -112,7 +112,7 @@ Then start the agent from that directory or any directory below it:
 vanguard lend run
 ```
 
-`run` prints the agent and the command it read from the file. Check that line, because an agent that works in the directory can edit the file.
+An optional `env` map adds environment variables for the agent. `run` prints everything it read from the file. Check that line, because an agent that works in the directory can edit the file.
 
 ## Rules
 
@@ -133,6 +133,8 @@ A rule matches when every listed field matches. A matching `deny` rule wins over
 - `bearer` sends `Authorization: Bearer <secret>`.
 - `basic` sends `Authorization: Basic` with `username` and the secret.
 - `header` sends the header named in `header`, with an optional `prefix` before the secret.
+
+A server with a private certificate, such as a Kubernetes API server, needs its certificate authority in the same file. [examples/kubernetes.yaml](examples/kubernetes.yaml) shows read-only access to a cluster.
 
 An `allow` rule without `inject` forwards the request as the agent wrote it. Rules do not see query strings or request bodies, so they cannot separate operations that share one URL, such as GraphQL queries.
 
@@ -155,7 +157,7 @@ For scripts, set the operator password in `VANGUARD_LEND_PASSWORD`. `run` remove
 
 - **Same account, no protection from a hostile agent.** Such an agent can read the server's memory or capture your password. Run the server and the operator commands under an account the agent cannot access.
 - **Agent names are not a barrier between agents.** While the server runs, any program on your computer can start a session under any agent name in your rules. It can send the requests those rules allow, but it cannot read the secret.
-- **The proxy is not a network sandbox.** A program can ignore the proxy settings and connect directly. It then has no secret, but the rules and the audit log do not cover it.
+- **The proxy is not a network sandbox.** A program can ignore the proxy settings and connect directly. The rules and the audit log do not cover it. It has no secret from the vault, but it can use any credential it finds on disk, such as `~/.kube/config`. Agents do this without being told to, when the proxy refuses a request.
 - **Masking is best effort.** The proxy masks the secret in responses in plain, base64, URL-escaped and JSON-escaped form. An API that returns it in another form exposes it.
 - **Some Windows programs do not work through the proxy.** Programs written in Go, such as `gh`, reject the proxy certificate. Windows PowerShell 5.1 ignores the proxy settings.
 - **Local use only.** The server accepts loopback addresses only.
