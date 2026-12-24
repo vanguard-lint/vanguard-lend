@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,14 +65,17 @@ func connect(cmd *cobra.Command) (*client.Client, error) {
 	return client.New(addr)
 }
 
-// operator returns a client that holds the operator password.
+// operator returns a client that holds the operator password. It starts the
+// server when none is running.
 func operator(cmd *cobra.Command) (*client.Client, error) {
 	c, err := connect(cmd)
 	if err != nil {
 		return nil, err
 	}
-	// Fail before asking for a password nobody will check.
-	if _, err := c.Health(cmd.Context()); err != nil {
+	switch _, err := c.Health(cmd.Context()); {
+	case errors.Is(err, client.ErrNoServer):
+		return c, startServer(cmd, c)
+	case err != nil:
 		return nil, err
 	}
 	c.Password, err = password("Operator password: ")

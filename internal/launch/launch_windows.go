@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -39,6 +40,16 @@ func relaySignals(*os.Process) func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
 	return func() { signal.Stop(ch) }
+}
+
+// detached lists the ways to start a background process, best first. A job
+// object around this process may forbid leaving it.
+func detached() []*syscall.SysProcAttr {
+	const flags = windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP
+	return []*syscall.SysProcAttr{
+		{CreationFlags: flags | windows.CREATE_BREAKAWAY_FROM_JOB},
+		{CreationFlags: flags},
+	}
 }
 
 func exitCode(e *exec.ExitError) int { return e.ExitCode() }

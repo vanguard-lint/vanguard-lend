@@ -134,3 +134,18 @@ func Run(argv, env []string) (int, error) {
 	}
 	return 0, err
 }
+
+// StartBackground starts a process that keeps running after this one and its
+// terminal end. It reads input from standard input and writes to log.
+func StartBackground(argv, env []string, dir, input string, log *os.File) (*exec.Cmd, error) {
+	var err error
+	for _, attr := range detached() {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env, cmd.Dir, cmd.SysProcAttr = env, dir, attr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), log, log
+		if err = cmd.Start(); err == nil {
+			return cmd, nil
+		}
+	}
+	return nil, err
+}

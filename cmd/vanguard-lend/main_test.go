@@ -27,6 +27,10 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	case "agent":
+		if len(os.Args) > 1 && os.Args[1] == "server" { // started by the CLI
+			main()
+			os.Exit(0)
+		}
 		fmt.Printf("token=%s password=%q proxied=%v\n", os.Getenv("GITHUB_TOKEN"),
 			os.Getenv(launch.PasswordEnv), strings.Contains(os.Getenv("HTTPS_PROXY"), "vls_"))
 		os.Exit(7)
@@ -37,11 +41,12 @@ func TestMain(m *testing.M) {
 type cli struct {
 	t   *testing.T
 	env []string
+	dir string
 }
 
 func (c cli) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = c.env
+	cmd.Env, cmd.Dir = c.env, c.dir
 	return cmd
 }
 
@@ -117,6 +122,114 @@ func TestCommandLine(t *testing.T) {
 	stop()
 	if strings.Contains(all+log.String(), "real-secret-value") {
 		t.Fatal("the secret was printed")
+	}
+}
+
+func TestBackgroundServer(t *testing.T) {
+	home := t.TempDir()
+	addr := "VANGUARD_LEND_ADDR=" + freeAddr(t)
+	env := append(os.Environ(), roleEnv+"=cli", "HOME="+home, "USERPROFILE="+home,
+		addr, "VANGUARD_LEND_PROXY_ADDR="+freeAddr(t))
+	c := cli{t: t, env: append(env, launch.PasswordEnv+"=correct horse battery")}
+	wrong := cli{t: t, env: append(env, launch.PasswordEnv+"=not the password")}
+	t.Cleanup(func() { _ = c.command("server", "stop").Run() })
+
+	if out := c.run(0, "", "server", "stop"); !strings.Contains(out, "no server is running") {
+		t.Fatalf("stop without a server: %s", out)
+	}
+	if out := c.run(0, "real-secret-value", "secret", "set", "GITHUB_TOKEN", "--stdin"); !strings.Contains(out, "started in the background") {
+		t.Fatalf("the first command did not start the server: %s", out)
+	}
+	rules, err := filepath.Abs(filepath.Join("..", "..", "examples", "rules.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := c.run(0, "", "rule", "apply", "-f", rules); strings.Contains(out, "started") {
+		t.Fatalf("a second server was started: %s", out)
+	}
+	wrong.run(1, "", "server", "stop")
+	c.run(0, "", "status")
+
+	c.run(0, "", "server", "stop")
+	c.run(1, "", "status")
+	if out := wrong.run(1, "", "rule", "show"); !strings.Contains(out, "wrong password") {
+		t.Fatalf("the reason is missing: %s", out)
+	}
+	c.run(1, "", "status")
+
+	// The vault and its rules survive the restart that `run` causes.
+	sub := filepath.Join(home, "project", "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, "project", projectFile)
+	if err := os.WriteFile(file, fmt.Appendf(nil, "agent: coder\ncommand: ['%s']\n", os.Args[0]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inside := c
+	inside.dir = sub
+	out := inside.run(7, "", "run")
+	for _, want := range []string{"started in the background", projectFile, `agent "coder"`, "token=" + launch.Placeholder, `password=""`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output %q does not contain %q", out, want)
+		}
+	}
+	if out := c.run(0, "", "status"); !strings.Contains(out, "0 live sessions") {
+		t.Fatalf("the server must outlive run, without sessions: %s", out)
+	}
+
+	log, err := os.ReadFile(filepath.Join(home, ".vanguard", "lend", "server", "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"real-secret-value", "correct horse battery", "not the password"} {
+		if bytes.Contains(log, []byte(leak)) {
+			t.Fatalf("the log contains %q", leak)
+		}
+	}
+	c.run(0, "", "server", "stop")
+}
+
+func TestProjectFile(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	t.Setenv("VANGUARD_LEND_AGENT", "")
+	write := func(dir, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, projectFile), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := fillFromProject("", nil); err == nil {
+		t.Fatal("run needs an agent")
+	}
+	write(root, "agent: outer\ncommand: [tool, --flag]\n")
+	for _, tc := range []struct {
+		agent string
+		args  []string
+		want  string
+	}{
+		{"", nil, "outer [tool --flag]"},
+		{"mine", nil, "mine [tool --flag]"},
+		{"", []string{"other"}, "outer [other]"},
+		{"mine", []string{"other"}, "mine [other]"},
+	} {
+		agent, args, err := fillFromProject(tc.agent, tc.args)
+		if got := fmt.Sprint(agent, " ", args); err != nil || got != tc.want {
+			t.Errorf("%q %q: got %s, %v; want %s", tc.agent, tc.args, got, err, tc.want)
+		}
+	}
+	write(sub, "agent: inner\n")
+	if _, _, err := fillFromProject("", nil); err == nil {
+		t.Error("the nearest file has no command, so run must refuse")
+	}
+	write(sub, "agent: inner\nsecret: x\n")
+	if _, _, err := fillFromProject("", nil); err == nil {
+		t.Error("unknown keys must be refused")
 	}
 }
 

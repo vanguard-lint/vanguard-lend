@@ -18,6 +18,9 @@ import (
 	"github.com/vanguard-lint/vanguard-lend/internal/vault"
 )
 
+// ErrNoServer means that nothing answers at the API address.
+var ErrNoServer = errors.New("no server")
+
 // Client talks to one server. Password may stay empty for open routes.
 type Client struct {
 	addr     string
@@ -44,7 +47,7 @@ func (c *Client) call(ctx context.Context, password, method, path string, body [
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("no server at %s; start one with `vanguard lend server`: %w", c.addr, err)
+		return nil, fmt.Errorf("%w at %s; start one with `vanguard lend server`: %w", ErrNoServer, c.addr, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -144,6 +147,12 @@ func (c *Client) Sessions(ctx context.Context) ([]session.Session, error) {
 // RevokeSession ends a session by id.
 func (c *Client) RevokeSession(ctx context.Context, id string) error {
 	_, err := c.call(ctx, c.Password, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil)
+	return err
+}
+
+// Shutdown stops the server and ends every session.
+func (c *Client) Shutdown(ctx context.Context) error {
+	_, err := c.call(ctx, c.Password, http.MethodPost, "/v1/shutdown", nil)
 	return err
 }
 

@@ -39,13 +39,14 @@ type Server struct {
 	rules     atomic.Pointer[rule.Set]
 	proxyAddr string
 	log       *log.Logger
+	stop      chan struct{} // receives one value per shutdown request
 
 	writeMu sync.Mutex // keeps rules and the secrets they name consistent
 }
 
 // New loads rules and the CA from an unlocked vault.
 func New(ctx context.Context, v *vault.Vault, logger *log.Logger) (*Server, error) {
-	s := &Server{vault: v, sessions: session.NewManager(), log: logger}
+	s := &Server{vault: v, sessions: session.NewManager(), log: logger, stop: make(chan struct{}, 1)}
 	raw, err := v.GetSealed(ctx, rulesKey)
 	if errors.Is(err, vault.ErrNotFound) {
 		raw, err = []byte(emptyRules), nil
@@ -103,7 +104,7 @@ func IsLoopback(addr string) bool {
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
-// Serve runs until ctx ends or a listener fails.
+// Serve runs until ctx ends, an operator asks for shutdown or a listener fails.
 func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) error {
 	s.proxyAddr = proxyListener.Addr().String()
 	p := &proxy.Proxy{
@@ -121,10 +122,15 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 	var err error
 	select {
 	case <-ctx.Done():
+	case <-s.stop:
 	case err = <-failed:
 	}
-	for _, srv := range servers {
-		_ = srv.Close()
+	_ = servers[1].Close()
+	// Let the API deliver its last answer, which may be the one to shutdown.
+	grace, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if servers[0].Shutdown(grace) != nil {
+		_ = servers[0].Close()
 	}
 	return err
 }
@@ -151,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 		"POST /v1/sessions":         s.createSession,
 		"DELETE /v1/sessions/{id}":  s.revokeSession,
 		"GET /v1/audit":             s.audit,
+		"POST /v1/shutdown":         s.shutdown,
 	} {
 		mux.Handle(route, s.operator(h))
 	}
@@ -370,6 +377,14 @@ func (s *Server) closeOwnSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sessions.Revoke(sess.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) shutdown(w http.ResponseWriter, _ *http.Request) {
+	select {
+	case s.stop <- struct{}{}:
+	default: // already stopping
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

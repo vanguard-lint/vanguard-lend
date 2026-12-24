@@ -32,6 +32,12 @@ func relaySignals(p *os.Process) func() {
 	return func() { signal.Stop(ch); close(done) }
 }
 
+// detached starts a background process in its own session, out of reach of
+// the terminal's signals.
+func detached() []*syscall.SysProcAttr {
+	return []*syscall.SysProcAttr{{Setsid: true}}
+}
+
 func exitCode(e *exec.ExitError) int {
 	if ws, ok := e.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		return 128 + int(ws.Signal())

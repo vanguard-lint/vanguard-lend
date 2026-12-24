@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -18,15 +17,17 @@ func runCmd() *cobra.Command {
 	var agent string
 	var ttl time.Duration
 	cmd := &cobra.Command{
-		Use:   "run --agent NAME -- COMMAND [ARG...]",
+		Use:   "run [--agent NAME] [-- COMMAND [ARG...]]",
 		Short: "start an agent whose requests go through the proxy",
 		Long: "Start an agent whose HTTP requests go through the proxy.\n" +
-			"The session ends when the command exits. The exit code is the command's own.",
+			"The session ends when the command exits. The exit code is the command's own.\n\n" +
+			"The agent and the command may come from lend.yaml in this directory or a parent:\n\n" +
+			"  agent: coder\n  command: [claude]",
 		Example: "  vanguard lend run --agent coder -- claude",
-		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if agent == "" {
-				return errors.New("name the agent with --agent or VANGUARD_LEND_AGENT")
+			agent, args, err := fillFromProject(agent, args)
+			if err != nil {
+				return err
 			}
 			if ttl < session.MinTTL || ttl > session.MaxTTL {
 				return fmt.Errorf("--ttl must be between %s and %s", session.MinTTL, session.MaxTTL)
