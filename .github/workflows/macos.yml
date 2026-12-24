@@ -1,0 +1,22 @@
+name: macos
+
+# Separate from ci: GitHub often has no free macOS runner and then cancels the
+# job, which would mark every push as failed.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./... -timeout 300s
