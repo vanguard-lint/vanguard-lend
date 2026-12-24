@@ -27,4 +27,4 @@ Applies to every commit. `.githooks/commit-msg` checks the subject and the body 
 | `chore` | housekeeping, including attestations |
 | `revert` | a reverted commit |
 
-The scope is optional. Use a package name (`rule`, `redact`, `vault`, `ca`, `session`, `proxy`, `server`, `client`, `launch`) or one of `cli`, `infra`, `readme`, `vanguard`.
+The scope is optional. Use a package name (`rule`, `redact`, `vault`, `ca`, `session`, `proxy`, `server`, `web`, `client`, `launch`) or one of `cli`, `infra`, `readme`, `vanguard`.

@@ -46,6 +46,16 @@ The background server has no terminal, is not part of an agent's job object and 
 
 `vanguard lend server stop` ends the server, in the background or in a terminal. All sessions end with it. `vanguard lend server` runs it in the foreground.
 
+## Web page
+
+`vanguard lend ui` opens `http://127.0.0.1:14331/` in the browser and starts the server first if none is running. The page shows services (the rules), credentials, the audit log, agents, sessions and the server's settings. It does everything through the API and holds no data of its own.
+
+- **Login**: the operator password is exchanged for a login token that lasts 2 hours. A login cannot extend itself, and it ends at log out or when the server stops.
+- **Token storage**: the page keeps the token in the session storage of its tab and sends it in a header. It is not a cookie, because browsers send a cookie to every port of a host, so a development server started by an agent would receive it.
+- **Content**: agents choose parts of what the page shows, such as paths. The page adds such text only as text, and its content security policy allows no script, style or connection outside its own server. Other sites cannot frame it.
+- **Rules**: a change to one service rewrites that rule in the stored rule file. Other rules and comments stay; blank lines do not. A `rules.yaml` in a project is not updated.
+- **Credentials**: values can be added and replaced, never read back.
+
 ## Starting an agent
 
 `vanguard lend run --agent NAME -- COMMAND` performs these steps in order:
@@ -162,12 +172,15 @@ Audit rows hold time, session id, agent, method, scheme, host, path, decision, r
 
 ## API
 
-Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authentication with the operator password; the user name is ignored.
+Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authentication with the operator password, where the user name is ignored, or a login token as `Authorization: Bearer`.
 
 | Route | Access |
 |---|---|
 | `GET /v1/health` | open |
 | `GET /v1/ca` | open |
+| `GET /`, `GET /ui/...` | open; the static web page |
+| `POST /v1/login` | operator password only |
+| `DELETE /v1/login` | login token |
 | `DELETE /v1/session` | session token |
 | `GET /v1/secrets` | operator |
 | `PUT /v1/secrets/{name}` | operator |
@@ -175,6 +188,10 @@ Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authenti
 | `GET /v1/rules` | operator |
 | `PUT /v1/rules` | operator |
 | `POST /v1/rules/test` | operator |
+| `GET /v1/rules/items` | operator |
+| `POST /v1/rules/items` | operator |
+| `PUT /v1/rules/items/{name}` | operator |
+| `DELETE /v1/rules/items/{name}` | operator |
 | `GET /v1/sessions` | operator |
 | `POST /v1/sessions` | open, except to web pages |
 | `DELETE /v1/sessions/{id}` | operator |

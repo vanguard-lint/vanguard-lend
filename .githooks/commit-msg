@@ -7,7 +7,7 @@ subject=$(head -n 1 "$1" | tr -d '\r')
 case "$subject" in "Merge "*) exit 0 ;; esac
 
 types='spec|feat|fix|test|refactor|perf|build|ci|docs|style|chore|revert'
-scopes='rule|redact|vault|ca|session|proxy|server|client|launch|cli|infra|readme|vanguard'
+scopes='rule|redact|vault|ca|session|proxy|server|web|client|launch|cli|infra|readme|vanguard'
 
 fail() {
   echo "commit message rejected by .vanguard/rules/git-commit-message.md:" >&2
