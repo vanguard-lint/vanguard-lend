@@ -1,0 +1,51 @@
+---
+id: threat-model
+schema: document
+watches:
+  paths:
+    - "internal/**"
+    - "cmd/**"
+    - ".github/workflows/**"
+---
+
+# Threat model for vanguard-lend
+
+The maintainers keep this register for reviewers and operators.
+
+## Trust boundaries and assets
+
+- **Assets**: secret values, the operator password, the data key, the CA private key and the rule file.
+- **Untrusted input**: everything an agent sends to the proxy or the API, and everything an upstream returns.
+- **Boundary**: the operating-system account that runs the server. The operator's own terminal is trusted.
+
+## Threat register
+
+Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has no control yet, `MITIGATED` is enforced in code and tested, `ACCEPTED` is a known remaining risk.
+
+| ID | Threat | Severity | Status | Evidence or revisit trigger |
+|---|---|---|---|---|
+| T-01 | Agent reads a secret through the API | S0 | MITIGATED | `TestAccess` |
+| T-02 | Agent sends a request outside its rules | S0 | MITIGATED | `TestDenied` |
+| T-03 | Path spelling bypasses a rule | S0 | MITIGATED | `TestDecide` |
+| T-04 | Secret is sent to another host | S0 | MITIGATED | `TestHostHeaderMustMatchTunnel` |
+| T-05 | Upstream echoes the secret | S0 | MITIGATED | `TestEchoedSecretIsMasked` |
+| T-06 | Upstream echoes a transformed secret | S0 | ACCEPTED | an API that does this is reported |
+| T-07 | Ended session keeps working | S1 | MITIGATED | `TestSessionIsRequiredAndRechecked` |
+| T-08 | Vault file is copied or edited | S0 | MITIGATED | `TestEditsOutsideTheServerAreRefused` |
+| T-09 | Web page calls the API | S1 | MITIGATED | `TestAccess` |
+| T-10 | Agent shares the server's account | S0 | OPEN | installable service with its own account |
+| T-11 | Agent bypasses the proxy | S1 | OPEN | network isolation for agents |
+| T-12 | Local process floods the API | S2 | ACCEPTED | server leaves loopback |
+| T-13 | Old vault file is restored | S1 | ACCEPTED | shared or remote vault storage |
+
+Notes on the remaining risks:
+
+- **T-06**: masking covers plain, base64, URL-escaped and JSON-escaped spellings. Limit each rule to paths that do not echo credentials.
+- **T-10**: an agent under the same account can read process memory, replace the program or capture the password. Until this closes, run the server and operator commands under a separate account.
+- **T-11**: a program that connects directly has no secret, but rules and audit do not apply to it.
+- **T-12**: password checks run one at a time to bound memory, so a flood delays the operator.
+- **T-13**: someone who can write the vault file can put back an older copy with its older rules and secrets.
+
+## Verification
+
+`go test ./...` runs the tests named above. `gitleaks` scans each commit in the pre-commit hook and in CI.
