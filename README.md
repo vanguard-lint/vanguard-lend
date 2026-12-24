@@ -50,23 +50,15 @@ go install github.com/vanguard-lint/vanguard-lend/cmd/vanguard-lend@latest
 
 ## Quickstart
 
-**1. Start the server**
-
-```sh
-vanguard lend server
-```
-
-The first start asks for a new operator password and creates the vault. Leave the server running and open a second terminal. The commands below ask for the operator password.
-
-**2. Store a secret**
+**1. Store a secret**
 
 ```sh
 vanguard lend secret set GITHUB_TOKEN
 ```
 
-The value is typed at a hidden prompt, so it stays out of the shell history.
+The first command asks for a new operator password, creates the vault and starts the server in the background. Later commands ask for that password again. The secret is typed at a hidden prompt, so it stays out of the shell history.
 
-**3. Allow requests**
+**2. Allow requests**
 
 Save this as `rules.yaml` and replace `my-org` with your GitHub organization:
 
@@ -89,7 +81,7 @@ vanguard lend rule test --agent coder DELETE https://api.github.com/repos/my-org
 
 The test prints `deny   reason=no_matching_rule rule=-` and sends nothing to GitHub.
 
-**4. Run a command as the agent**
+**3. Run a command as the agent**
 
 ```sh
 vanguard lend run --agent coder -- curl https://api.github.com/repos/my-org/app
@@ -97,11 +89,30 @@ vanguard lend run --agent coder -- curl https://api.github.com/repos/my-org/app
 
 curl receives the repository, although it never had the token. Replace the `curl` part with your agent, for example `claude`. The agent also needs a rule for its own model API; [examples/rules.yaml](examples/rules.yaml) has one.
 
-**5. Read the audit log**
+**4. Read the audit log**
 
 ```sh
 vanguard lend audit
 ```
+
+The server keeps running until you stop it with `vanguard lend server stop` or the computer shuts down. The next command after that starts it again.
+
+## Defaults for a directory
+
+Save this as `lend.yaml` in your project:
+
+```yaml
+agent: coder
+command: [claude]
+```
+
+Then start the agent from that directory or any directory below it:
+
+```sh
+vanguard lend run
+```
+
+`run` prints the agent and the command it read from the file before it asks for the password. Check that line, because an agent that works in the directory can edit the file.
 
 ## Rules
 
@@ -129,11 +140,12 @@ An `allow` rule without `inject` forwards the request as the agent wrote it. Rul
 
 | Command | Use it to… |
 |---|---|
-| `vanguard lend server` | Run the vault, the API and the proxy. |
+| `vanguard lend server` | Run the server in this terminal. |
+| `vanguard lend server stop` | Stop the server and end all sessions. |
 | `vanguard lend status` | Check that the server is running. |
 | `vanguard lend secret set\|list\|delete` | Manage secrets. |
 | `vanguard lend rule apply\|show\|test` | Manage rules. |
-| `vanguard lend run --agent NAME -- COMMAND` | Start an agent behind the proxy. |
+| `vanguard lend run [--agent NAME] [-- COMMAND]` | Start an agent behind the proxy. |
 | `vanguard lend session list\|revoke` | See and end agent sessions. |
 | `vanguard lend audit` | Show the newest decisions. |
 
