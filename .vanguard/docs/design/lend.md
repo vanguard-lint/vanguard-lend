@@ -66,7 +66,7 @@ A session lasts 8 hours by default and between 1 minute and 24 hours by choice. 
 5. **Read the secret**, if the rule attaches one.
 6. **Record.** The decision is written to the audit log. If that fails, the request is answered with 500 and not forwarded.
 7. **Forward.** The proxy replaces the header the rule controls and sends the request over a connection verified against the system's certificate roots. It does not follow redirects.
-8. **Mask.** If a secret was attached, its known spellings in response headers, body and trailers become asterisks of the same length.
+8. **Mask.** If a secret was attached, its known spellings in response headers, body and trailers become asterisks of the same length. Interim (1xx) responses to such a request are dropped.
 
 When a session ends, its open requests are cancelled.
 

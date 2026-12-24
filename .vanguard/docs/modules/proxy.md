@@ -26,6 +26,7 @@ Receives agent traffic, applies the rules, attaches secrets and masks responses.
 - The audit row exists before the upstream receives the request [proxy.go:forward].
 - The header a rule controls is replaced, never appended [proxy.go:attach].
 - A response that cannot be read is refused when a secret was attached [proxy.go:upstream].
+- Interim responses are dropped when a secret was attached [proxy.go:finalOnly].
 - The upstream certificate is verified, and proxy variables are ignored [proxy.go:NewTransport].
 
 ## Side effects

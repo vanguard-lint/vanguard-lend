@@ -28,7 +28,7 @@ Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has n
 | T-02 | Agent sends a request outside its rules | S0 | MITIGATED | `TestDenied` |
 | T-03 | Path spelling bypasses a rule | S0 | MITIGATED | `TestDecide` |
 | T-04 | Secret is sent to another host | S0 | MITIGATED | `TestHostHeaderMustMatchTunnel` |
-| T-05 | Upstream echoes the secret | S0 | MITIGATED | `TestEchoedSecretIsMasked` |
+| T-05 | Upstream echoes the secret | S0 | MITIGATED | `TestEchoedSecretIsMasked`, `TestInterimResponseDoesNotLeak` |
 | T-06 | Upstream echoes a transformed secret | S0 | ACCEPTED | an API that does this is reported |
 | T-07 | Ended session keeps working | S1 | MITIGATED | `TestSessionIsRequiredAndRechecked` |
 | T-08 | Vault file is copied or edited | S0 | MITIGATED | `TestEditsOutsideTheServerAreRefused` |
