@@ -56,7 +56,7 @@ go install github.com/vanguard-lint/vanguard-lend/cmd/vanguard-lend@latest
 vanguard lend secret set GITHUB_TOKEN
 ```
 
-The first command asks for a new operator password, creates the vault and starts the server in the background. Later commands ask for that password again. The secret is typed at a hidden prompt, so it stays out of the shell history.
+The first command asks for a new operator password, creates the vault and starts the server in the background. Commands that manage secrets, rules, sessions or the audit log ask for that password each time. `run` asks only when it has to start the server. The secret is typed at a hidden prompt, so it stays out of the shell history.
 
 **2. Allow requests**
 
@@ -112,7 +112,7 @@ Then start the agent from that directory or any directory below it:
 vanguard lend run
 ```
 
-`run` prints the agent and the command it read from the file before it asks for the password. Check that line, because an agent that works in the directory can edit the file.
+`run` prints the agent and the command it read from the file. Check that line, because an agent that works in the directory can edit the file.
 
 ## Rules
 
@@ -154,6 +154,7 @@ For scripts, set the operator password in `VANGUARD_LEND_PASSWORD`. `run` remove
 ## Limits
 
 - **Same account, no protection from a hostile agent.** Such an agent can read the server's memory or capture your password. Run the server and the operator commands under an account the agent cannot access.
+- **Agent names are not a barrier between agents.** While the server runs, any program on your computer can start a session under any agent name in your rules. It can send the requests those rules allow, but it cannot read the secret.
 - **The proxy is not a network sandbox.** A program can ignore the proxy settings and connect directly. It then has no secret, but the rules and the audit log do not cover it.
 - **Masking is best effort.** The proxy masks the secret in responses in plain, base64, URL-escaped and JSON-escaped form. An API that returns it in another form exposes it.
 - **Some Windows programs do not work through the proxy.** Programs written in Go, such as `gh`, reject the proxy certificate. Windows PowerShell 5.1 ignores the proxy settings.
