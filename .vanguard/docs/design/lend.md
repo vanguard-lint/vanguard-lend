@@ -34,16 +34,39 @@ The `vanguard-lend` program is both server and command line. The server opens tw
 
 Both speak plain HTTP and carry the operator password or session tokens. The server and the client therefore refuse any address that is not loopback.
 
+## Starting and stopping the server
+
+A command that needs the operator password starts the server when nothing listens on the API address. `status` and `server stop` never start it.
+
+1. The command asks for the operator password. If no vault exists, it asks for a new password twice.
+2. It starts `vanguard-lend server` as a background process and passes the password through standard input, so the password is absent from arguments and environment.
+3. It waits until the server answers. If the server exits first, the command fails with the server's last message.
+
+The background server has no terminal, is not part of an agent's job object and keeps running after the command ends. It writes messages to `~/.vanguard/lend/server/server.log`. A start empties that file when it is larger than 1 MiB.
+
+`vanguard lend server stop` ends the server, in the background or in a terminal. All sessions end with it. `vanguard lend server` runs it in the foreground.
+
 ## Starting an agent
 
 `vanguard lend run --agent NAME -- COMMAND` performs these steps in order:
 
-1. Ask for the operator password, unless `VANGUARD_LEND_PASSWORD` is set.
+1. Ask for the operator password, unless `VANGUARD_LEND_PASSWORD` is set, and start the server if needed.
 2. Fetch the public CA certificate and write it to `~/.vanguard/lend/ca.pem`, with a curl configuration beside it.
 3. Create a session. The server refuses an agent that no allow rule names.
 4. Build the agent environment.
 5. Start the command as a child process and wait for it.
 6. Close the session and return the exit code of the command.
+
+The agent name comes from `--agent`, then `VANGUARD_LEND_AGENT`, then the directory file. The command comes from the arguments, then the directory file.
+
+The directory file is `lend.yaml` in the working directory or its nearest parent that has one:
+
+```yaml
+agent: coder
+command: [claude]
+```
+
+Unknown keys are errors. An agent can edit this file, so `run` prints its path and the agent and command taken from it before it asks for the password. The file cannot add access: the rules in the vault still decide.
 
 The agent environment is the operator's environment with these changes:
 
@@ -140,6 +163,7 @@ Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authenti
 | `POST /v1/sessions` | operator |
 | `DELETE /v1/sessions/{id}` | operator |
 | `GET /v1/audit` | operator |
+| `POST /v1/shutdown` | operator |
 
 Every route rejects a request whose `Host` header is not loopback, which stops web pages that use DNS rebinding.
 

@@ -16,7 +16,7 @@ Owns the vault, the active rules and the sessions. `internal/client` is the matc
 
 - `New(ctx, vault, logger)` loads the rules and the CA [server.go:New].
 - `Listen(addr)` opens a loopback listener [server.go:Listen].
-- `Server.Serve(ctx, api, proxy)` runs both listeners until the context ends [server.go:Serve].
+- `Server.Serve(ctx, api, proxy)` runs both listeners until the context ends or a client asks for shutdown [server.go:Serve, server.go:shutdown].
 - `Server.Handler` returns the API routes [server.go:Handler].
 - `client.New(addr)` returns a client for a loopback address [client.go:New].
 
