@@ -180,6 +180,13 @@ func TestBackgroundServer(t *testing.T) {
 		t.Fatalf("the server must outlive run, without sessions: %s", out)
 	}
 
+	// A running server is unlocked: run needs no password, managing it does.
+	noPassword := cli{t: t, env: env, dir: sub}
+	noPassword.run(7, "", "run")
+	noPassword.run(1, "", "rule", "show")
+	noPassword.run(1, "", "secret", "list")
+	noPassword.run(1, "", "server", "stop")
+
 	log, err := os.ReadFile(filepath.Join(home, ".vanguard", "lend", "server", "server.log"))
 	if err != nil {
 		t.Fatal(err)

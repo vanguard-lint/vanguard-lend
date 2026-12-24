@@ -65,18 +65,25 @@ func connect(cmd *cobra.Command) (*client.Client, error) {
 	return client.New(addr)
 }
 
-// operator returns a client that holds the operator password. It starts the
-// server when none is running.
-func operator(cmd *cobra.Command) (*client.Client, error) {
+// unlocked returns a client for a running server. It starts the server when
+// there is none; only then does the client hold the operator password.
+func unlocked(cmd *cobra.Command) (*client.Client, error) {
 	c, err := connect(cmd)
 	if err != nil {
 		return nil, err
 	}
-	switch _, err := c.Health(cmd.Context()); {
-	case errors.Is(err, client.ErrNoServer):
-		return c, startServer(cmd, c)
-	case err != nil:
-		return nil, err
+	_, err = c.Health(cmd.Context())
+	if errors.Is(err, client.ErrNoServer) {
+		err = startServer(cmd, c)
+	}
+	return c, err
+}
+
+// operator returns a client that holds the operator password.
+func operator(cmd *cobra.Command) (*client.Client, error) {
+	c, err := unlocked(cmd)
+	if err != nil || c.Password != "" {
+		return c, err
 	}
 	c.Password, err = password("Operator password: ")
 	return c, err

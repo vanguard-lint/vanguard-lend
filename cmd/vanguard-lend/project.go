@@ -47,7 +47,7 @@ func findProject(dir string) (*project, error) {
 }
 
 // fillFromProject completes a `run` call. An agent can edit the file, so the
-// operator sees what it supplied before typing the password.
+// operator sees what it supplied.
 func fillFromProject(agent string, command []string) (string, []string, error) {
 	if agent != "" && len(command) > 0 {
 		return agent, command, nil

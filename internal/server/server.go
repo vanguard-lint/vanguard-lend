@@ -135,9 +135,9 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 	return err
 }
 
-// Handler returns the API routes. Only health and the public CA certificate
-// are open; closing a session needs its own token; the rest needs the
-// operator password.
+// Handler returns the API routes. Health, the public CA certificate and
+// starting a session are open; closing a session needs its own token; the
+// rest needs the operator password.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		_, _ = w.Write(s.ca.CertPEM())
 	})
+	mux.HandleFunc("POST /v1/sessions", s.createSession)
 	mux.HandleFunc("DELETE /v1/session", s.closeOwnSession)
 	for route, h := range map[string]http.HandlerFunc{
 		"GET /v1/secrets":           s.listSecrets,
@@ -154,7 +155,6 @@ func (s *Server) Handler() http.Handler {
 		"PUT /v1/rules":             s.applyRules,
 		"POST /v1/rules/test":       s.testRules,
 		"GET /v1/sessions":          s.listSessions,
-		"POST /v1/sessions":         s.createSession,
 		"DELETE /v1/sessions/{id}":  s.revokeSession,
 		"GET /v1/audit":             s.audit,
 		"POST /v1/shutdown":         s.shutdown,
@@ -334,6 +334,11 @@ type SessionGrant struct {
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
+	// This route needs no password, so a web page must not reach it.
+	if r.Header.Get("Origin") != "" {
+		fail(w, http.StatusForbidden, errors.New("web pages cannot start a session"))
+		return
+	}
 	var in SessionRequest
 	if err := receive(r, &in); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -349,7 +354,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	rules := s.rules.Load()
 	if in.Agent == "" || !rules.HasAgent(in.Agent) {
-		fail(w, http.StatusBadRequest, fmt.Errorf("no allow rule names agent %q", in.Agent))
+		fail(w, http.StatusBadRequest, fmt.Errorf("no allow rule names agent %q; add one to your rule file and run `vanguard lend rule apply -f FILE`", in.Agent))
 		return
 	}
 	token, sess := s.sessions.Create(in.Agent, ttl)

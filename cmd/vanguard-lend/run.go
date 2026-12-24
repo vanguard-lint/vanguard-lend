@@ -32,7 +32,7 @@ func runCmd() *cobra.Command {
 			if ttl < session.MinTTL || ttl > session.MaxTTL {
 				return fmt.Errorf("--ttl must be between %s and %s", session.MinTTL, session.MaxTTL)
 			}
-			c, err := operator(cmd)
+			c, err := unlocked(cmd)
 			if err != nil {
 				return err
 			}

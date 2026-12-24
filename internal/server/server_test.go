@@ -185,13 +185,30 @@ func TestAccess(t *testing.T) {
 	routes := [][2]string{
 		{"GET", "/v1/secrets"}, {"PUT", "/v1/secrets/TOKEN"}, {"DELETE", "/v1/secrets/TOKEN"},
 		{"GET", "/v1/rules"}, {"PUT", "/v1/rules"}, {"POST", "/v1/rules/test"},
-		{"GET", "/v1/sessions"}, {"POST", "/v1/sessions"}, {"DELETE", "/v1/sessions/x"}, {"GET", "/v1/audit"},
+		{"GET", "/v1/sessions"}, {"DELETE", "/v1/sessions/x"}, {"GET", "/v1/audit"},
 		{"DELETE", "/v1/session"}, {"POST", "/v1/shutdown"},
 	}
 	for _, r := range routes {
 		if code, _ := do(r[0], r[1], "", ""); code != http.StatusUnauthorized {
 			t.Errorf("%s %s without a password: %d", r[0], r[1], code)
 		}
+	}
+	// Open to `run`, closed to web pages.
+	if code, body := do("POST", "/v1/sessions", "", ""); code != http.StatusBadRequest || !strings.Contains(body, "rule apply") {
+		t.Errorf("session for an unknown agent: %d %s", code, body)
+	}
+	req, err := http.NewRequest("POST", "http://"+addr+"/v1/sessions", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://evil.test")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a web page started a session: %d", resp.StatusCode)
 	}
 	if code, _ := do("GET", "/v1/secrets", "wrong password", ""); code != http.StatusUnauthorized {
 		t.Errorf("wrong password: %d", code)

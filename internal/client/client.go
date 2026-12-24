@@ -137,7 +137,7 @@ func (c *Client) TestRules(ctx context.Context, q server.TestRequest) (server.Te
 	return fetch[server.TestResult](c, ctx, http.MethodPost, "/v1/rules/test", q)
 }
 
-// StartSession creates a session for an agent.
+// StartSession creates a session for an agent. It needs no password.
 func (c *Client) StartSession(ctx context.Context, agent string, ttl time.Duration) (server.SessionGrant, error) {
 	return fetch[server.SessionGrant](c, ctx, http.MethodPost, "/v1/sessions",
 		server.SessionRequest{Agent: agent, TTLSeconds: int(ttl / time.Second)})
