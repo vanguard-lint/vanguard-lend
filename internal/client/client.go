@@ -1,0 +1,153 @@
+// Package client calls the operator API of a running server.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/vanguard-lint/vanguard-lend/internal/server"
+	"github.com/vanguard-lint/vanguard-lend/internal/session"
+	"github.com/vanguard-lint/vanguard-lend/internal/vault"
+)
+
+// Client talks to one server. Password may stay empty for open routes.
+type Client struct {
+	addr     string
+	Password string
+	http     *http.Client
+}
+
+// New returns a client for a loopback host:port address.
+func New(addr string) (*Client, error) {
+	if !server.IsLoopback(addr) {
+		return nil, fmt.Errorf("%s is not a loopback address with a port", addr)
+	}
+	// The API is local, so proxy variables must not divert the password.
+	return &Client{addr: addr, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}}}, nil
+}
+
+func (c *Client) call(ctx context.Context, password, method, path string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.addr+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if password != "" {
+		req.SetBasicAuth("operator", password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("no server at %s; start one with `vanguard lend server`: %w", c.addr, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		var e struct{ Error string }
+		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
+			e.Error = resp.Status
+		}
+		return nil, errors.New(e.Error)
+	}
+	return raw, nil
+}
+
+func fetch[T any](c *Client, ctx context.Context, method, path string, in any) (T, error) {
+	var out T
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return out, err
+		}
+	}
+	raw, err := c.call(ctx, c.Password, method, path, body)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(raw, &out)
+}
+
+// Health describes the server. It needs no password.
+func (c *Client) Health(ctx context.Context) (server.Health, error) {
+	return fetch[server.Health](c, ctx, http.MethodGet, "/v1/health", nil)
+}
+
+// CA returns the public proxy certificate. It needs no password.
+func (c *Client) CA(ctx context.Context) ([]byte, error) {
+	return c.call(ctx, "", http.MethodGet, "/v1/ca", nil)
+}
+
+// Secrets lists secret names.
+func (c *Client) Secrets(ctx context.Context) ([]vault.SecretInfo, error) {
+	return fetch[[]vault.SecretInfo](c, ctx, http.MethodGet, "/v1/secrets", nil)
+}
+
+// SetSecret stores a value.
+func (c *Client) SetSecret(ctx context.Context, name, value string) error {
+	body, err := json.Marshal(server.SecretValue{Value: value})
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, c.Password, http.MethodPut, "/v1/secrets/"+url.PathEscape(name), body)
+	return err
+}
+
+// DeleteSecret removes a value.
+func (c *Client) DeleteSecret(ctx context.Context, name string) error {
+	_, err := c.call(ctx, c.Password, http.MethodDelete, "/v1/secrets/"+url.PathEscape(name), nil)
+	return err
+}
+
+// Rules returns the active rule file.
+func (c *Client) Rules(ctx context.Context) ([]byte, error) {
+	return c.call(ctx, c.Password, http.MethodGet, "/v1/rules", nil)
+}
+
+// ApplyRules replaces the active rule file.
+func (c *Client) ApplyRules(ctx context.Context, raw []byte) error {
+	_, err := c.call(ctx, c.Password, http.MethodPut, "/v1/rules", raw)
+	return err
+}
+
+// TestRules asks for a decision without sending a request.
+func (c *Client) TestRules(ctx context.Context, q server.TestRequest) (server.TestResult, error) {
+	return fetch[server.TestResult](c, ctx, http.MethodPost, "/v1/rules/test", q)
+}
+
+// StartSession creates a session for an agent.
+func (c *Client) StartSession(ctx context.Context, agent string, ttl time.Duration) (server.SessionGrant, error) {
+	return fetch[server.SessionGrant](c, ctx, http.MethodPost, "/v1/sessions",
+		server.SessionRequest{Agent: agent, TTLSeconds: int(ttl / time.Second)})
+}
+
+// CloseSession ends the session that owns token.
+func (c *Client) CloseSession(ctx context.Context, token string) error {
+	_, err := c.call(ctx, token, http.MethodDelete, "/v1/session", nil)
+	return err
+}
+
+// Sessions lists live sessions.
+func (c *Client) Sessions(ctx context.Context) ([]session.Session, error) {
+	return fetch[[]session.Session](c, ctx, http.MethodGet, "/v1/sessions", nil)
+}
+
+// RevokeSession ends a session by id.
+func (c *Client) RevokeSession(ctx context.Context, id string) error {
+	_, err := c.call(ctx, c.Password, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil)
+	return err
+}
+
+// Audit returns the newest audit entries.
+func (c *Client) Audit(ctx context.Context, limit int) ([]vault.Entry, error) {
+	return fetch[[]vault.Entry](c, ctx, http.MethodGet, "/v1/audit?limit="+strconv.Itoa(limit), nil)
+}

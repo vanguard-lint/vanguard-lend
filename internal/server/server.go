@@ -1,0 +1,417 @@
+// Package server runs the operator API and the proxy listener.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/vanguard-lint/vanguard-lend/internal/ca"
+	"github.com/vanguard-lint/vanguard-lend/internal/proxy"
+	"github.com/vanguard-lint/vanguard-lend/internal/rule"
+	"github.com/vanguard-lint/vanguard-lend/internal/session"
+	"github.com/vanguard-lint/vanguard-lend/internal/vault"
+)
+
+const (
+	maxBody    = 1 << 20
+	maxAudit   = 1000
+	rulesKey   = "rules"
+	caKey      = "ca"
+	emptyRules = "version: 1\nrules: []\n"
+)
+
+// Server owns the vault, the active rules and the live sessions.
+type Server struct {
+	vault     *vault.Vault
+	sessions  *session.Manager
+	ca        *ca.Authority
+	rules     atomic.Pointer[rule.Set]
+	proxyAddr string
+	log       *log.Logger
+
+	writeMu sync.Mutex // keeps rules and the secrets they name consistent
+}
+
+// New loads rules and the CA from an unlocked vault.
+func New(ctx context.Context, v *vault.Vault, logger *log.Logger) (*Server, error) {
+	s := &Server{vault: v, sessions: session.NewManager(), log: logger}
+	raw, err := v.GetSealed(ctx, rulesKey)
+	if errors.Is(err, vault.ErrNotFound) {
+		raw, err = []byte(emptyRules), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load rules: %w", err)
+	}
+	set, err := rule.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("load rules: %w", err)
+	}
+	s.rules.Store(set)
+	if s.ca, err = loadCA(ctx, v); err != nil {
+		return nil, fmt.Errorf("load CA: %w", err)
+	}
+	return s, nil
+}
+
+func loadCA(ctx context.Context, v *vault.Vault) (*ca.Authority, error) {
+	raw, err := v.GetSealed(ctx, caKey)
+	if err == nil {
+		a, err := ca.Load(raw)
+		if err != nil || !a.NeedsRenewal() {
+			return a, err
+		}
+	} else if !errors.Is(err, vault.ErrNotFound) {
+		return nil, err
+	}
+	a, err := ca.New()
+	if err != nil {
+		return nil, err
+	}
+	if raw, err = a.Marshal(); err != nil {
+		return nil, err
+	}
+	return a, v.PutSealed(ctx, caKey, raw)
+}
+
+// Listen opens a TCP listener on a loopback address. Other addresses are
+// refused: the operator password and session tokens travel over plain HTTP.
+func Listen(addr string) (net.Listener, error) {
+	if !IsLoopback(addr) {
+		return nil, fmt.Errorf("%s is not a loopback address with a port", addr)
+	}
+	return net.Listen("tcp", addr)
+}
+
+// IsLoopback reports whether a host:port address stays on this machine.
+func IsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+// Serve runs until ctx ends or a listener fails.
+func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) error {
+	s.proxyAddr = proxyListener.Addr().String()
+	p := &proxy.Proxy{
+		Sessions: s.sessions, Rules: s.rules.Load, Store: s.vault,
+		CA: s.ca, Transport: proxy.NewTransport(), Log: s.log,
+	}
+	servers := []*http.Server{
+		{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, ErrorLog: s.log},
+		{Handler: p, ReadHeaderTimeout: 30 * time.Second, ErrorLog: s.log},
+	}
+	failed := make(chan error, len(servers))
+	for i, l := range []net.Listener{api, proxyListener} {
+		go func() { failed <- servers[i].Serve(l) }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+	}
+	for _, srv := range servers {
+		_ = srv.Close()
+	}
+	return err
+}
+
+// Handler returns the API routes. Only health and the public CA certificate
+// are open; closing a session needs its own token; the rest needs the
+// operator password.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", s.health)
+	mux.HandleFunc("GET /v1/ca", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		_, _ = w.Write(s.ca.CertPEM())
+	})
+	mux.HandleFunc("DELETE /v1/session", s.closeOwnSession)
+	for route, h := range map[string]http.HandlerFunc{
+		"GET /v1/secrets":           s.listSecrets,
+		"PUT /v1/secrets/{name}":    s.setSecret,
+		"DELETE /v1/secrets/{name}": s.deleteSecret,
+		"GET /v1/rules":             s.showRules,
+		"PUT /v1/rules":             s.applyRules,
+		"POST /v1/rules/test":       s.testRules,
+		"GET /v1/sessions":          s.listSessions,
+		"POST /v1/sessions":         s.createSession,
+		"DELETE /v1/sessions/{id}":  s.revokeSession,
+		"GET /v1/audit":             s.audit,
+	} {
+		mux.Handle(route, s.operator(h))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A web page cannot reach the API through a rebound DNS name.
+		if !IsLoopback(r.Host) {
+			fail(w, http.StatusForbidden, errors.New("the Host header must be a loopback address"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) operator(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, ok := r.BasicAuth()
+		if !ok || !s.vault.CheckPassword(password) {
+			fail(w, http.StatusUnauthorized, vault.ErrWrongPassword)
+			return
+		}
+		next(w, r)
+	})
+}
+
+// Health describes a running server.
+type Health struct {
+	Status    string `json:"status"`
+	ProxyAddr string `json:"proxy_addr"`
+	Rules     int    `json:"rules"`
+	Sessions  int    `json:"sessions"`
+}
+
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	send(w, http.StatusOK, Health{"ok", s.proxyAddr, len(s.rules.Load().Rules), len(s.sessions.List())})
+}
+
+func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
+	list, err := s.vault.Secrets(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	send(w, http.StatusOK, list)
+}
+
+// SecretValue is the body of a secret write.
+type SecretValue struct {
+	Value string `json:"value"`
+}
+
+func (s *Server) setSecret(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var in SecretValue
+	if err := errors.Join(rule.ValidSecretName(name), receive(r, &in)); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.vault.SetSecret(r.Context(), name, in.Value); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if slices.Contains(s.rules.Load().Secrets(""), name) {
+		fail(w, http.StatusConflict, fmt.Errorf("%s is used by a rule; apply rules without it first", name))
+		return
+	}
+	switch err := s.vault.DeleteSecret(r.Context(), name); {
+	case errors.Is(err, vault.ErrNotFound):
+		fail(w, http.StatusNotFound, fmt.Errorf("secret %s: %w", name, vault.ErrNotFound))
+	case err != nil:
+		s.internal(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) showRules(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.vault.GetSealed(r.Context(), rulesKey)
+	if errors.Is(err, vault.ErrNotFound) {
+		raw, err = []byte(emptyRules), nil
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml")
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) applyRules(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	set, err := rule.Parse(raw)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	stored, err := s.vault.Secrets(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	for _, name := range set.Secrets("") {
+		if !slices.ContainsFunc(stored, func(i vault.SecretInfo) bool { return i.Name == name }) {
+			fail(w, http.StatusBadRequest, fmt.Errorf("secret %s is not stored; run `vanguard lend secret set %s` first", name, name))
+			return
+		}
+	}
+	if err := s.vault.PutSealed(r.Context(), rulesKey, raw); err != nil {
+		s.internal(w, err)
+		return
+	}
+	s.rules.Store(set)
+	send(w, http.StatusOK, map[string]int{"rules": len(set.Rules)})
+}
+
+// TestRequest asks what the active rules decide, without sending anything.
+type TestRequest struct {
+	Agent  string `json:"agent"`
+	Method string `json:"method"`
+	Scheme string `json:"scheme"`
+	Host   string `json:"host"`
+	Port   int    `json:"port"`
+	Path   string `json:"path"`
+}
+
+// TestResult is the decision for a TestRequest.
+type TestResult struct {
+	Allow  bool   `json:"allow"`
+	Rule   string `json:"rule,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Secret string `json:"secret,omitempty"`
+}
+
+func (s *Server) testRules(w http.ResponseWriter, r *http.Request) {
+	var in TestRequest
+	if err := receive(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	d := s.rules.Load().Decide(rule.Request(in))
+	out := TestResult{Allow: d.Allow, Rule: d.Rule, Reason: d.Reason}
+	if d.Inject != nil {
+		out.Secret = d.Inject.Secret
+	}
+	send(w, http.StatusOK, out)
+}
+
+// SessionRequest starts a session. Zero TTLSeconds selects the default.
+type SessionRequest struct {
+	Agent      string `json:"agent"`
+	TTLSeconds int    `json:"ttl_seconds,omitempty"`
+}
+
+// SessionGrant is everything `run` needs to start an agent.
+type SessionGrant struct {
+	ID        string    `json:"id"`
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	ProxyAddr string    `json:"proxy_addr"`
+	Secrets   []string  `json:"secrets"` // names only
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
+	var in SessionRequest
+	if err := receive(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	ttl := time.Duration(in.TTLSeconds) * time.Second
+	if in.TTLSeconds == 0 {
+		ttl = session.DefaultTTL
+	}
+	if ttl < session.MinTTL || ttl > session.MaxTTL {
+		fail(w, http.StatusBadRequest, fmt.Errorf("ttl must be between %s and %s", session.MinTTL, session.MaxTTL))
+		return
+	}
+	rules := s.rules.Load()
+	if in.Agent == "" || !rules.HasAgent(in.Agent) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("no allow rule names agent %q", in.Agent))
+		return
+	}
+	token, sess := s.sessions.Create(in.Agent, ttl)
+	send(w, http.StatusCreated, SessionGrant{sess.ID, token, sess.ExpiresAt, s.proxyAddr, rules.Secrets(in.Agent)})
+}
+
+func (s *Server) listSessions(w http.ResponseWriter, _ *http.Request) {
+	send(w, http.StatusOK, s.sessions.List())
+}
+
+func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessions.Revoke(r.PathValue("id")) {
+		fail(w, http.StatusNotFound, fmt.Errorf("session %s: %w", r.PathValue("id"), vault.ErrNotFound))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// closeOwnSession lets `run` end its session without the operator password.
+func (s *Server) closeOwnSession(w http.ResponseWriter, r *http.Request) {
+	_, token, _ := r.BasicAuth()
+	sess := s.sessions.Lookup(token)
+	if sess == nil {
+		fail(w, http.StatusUnauthorized, errors.New("unknown session"))
+		return
+	}
+	s.sessions.Revoke(sess.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxAudit {
+			fail(w, http.StatusBadRequest, fmt.Errorf("limit must be between 1 and %d", maxAudit))
+			return
+		}
+		limit = n
+	}
+	list, err := s.vault.Audit(r.Context(), limit)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	send(w, http.StatusOK, list)
+}
+
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	s.log.Printf("api: %v", err)
+	fail(w, http.StatusInternalServerError, errors.New("internal error; see the server log"))
+}
+
+func receive(r *http.Request, into any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		// Decoder errors can quote input, which may be a secret.
+		return errors.New("the request body is not valid JSON for this route")
+	}
+	return nil
+}
+
+func send(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func fail(w http.ResponseWriter, status int, err error) {
+	send(w, status, map[string]string{"error": err.Error()})
+}

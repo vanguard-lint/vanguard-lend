@@ -1,0 +1,36 @@
+# Rules for one coding agent named "coder". Anything not allowed is denied.
+version: 1
+default: deny
+rules:
+  # The agent signs in to its own model provider, so nothing is attached.
+  - name: model-api
+    agents: [coder]
+    hosts: [api.anthropic.com]
+    methods: [GET, POST]
+    paths: [/*]
+    effect: allow
+
+  - name: github-read
+    agents: [coder]
+    hosts: [api.github.com]
+    methods: [GET]
+    paths: [/repos/my-org/*]
+    effect: allow
+    inject: { type: bearer, secret: GITHUB_TOKEN }
+
+  # git fetch uses GET and POST. Pushing needs git-receive-pack, which the
+  # next rule denies.
+  - name: git-fetch
+    agents: [coder]
+    hosts: [github.com]
+    methods: [GET, POST]
+    paths: [/my-org/app.git/info/refs, /my-org/app.git/git-upload-pack]
+    effect: allow
+    inject: { type: basic, username: x-access-token, secret: GITHUB_TOKEN }
+
+  - name: no-push
+    agents: ["*"]
+    hosts: [github.com]
+    methods: ["*"]
+    paths: [/my-org/app.git/git-receive-pack]
+    effect: deny
