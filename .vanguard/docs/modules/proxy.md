@@ -15,7 +15,7 @@ Receives agent traffic, applies the rules, attaches secrets and masks responses.
 
 - `Proxy` is the HTTP handler of the proxy listener [proxy.go:Proxy].
 - `Store` is what it needs from the vault: secret values and audit rows [proxy.go:Store].
-- `NewTransport` returns the upstream transport [proxy.go:NewTransport].
+- `NewTransport(roots)` returns an upstream transport that trusts the given roots [proxy.go:NewTransport].
 - `URL(addr, token)` builds the proxy address for an agent [proxy.go:URL].
 
 ## Invariants
@@ -28,6 +28,7 @@ Receives agent traffic, applies the rules, attaches secrets and masks responses.
 - A response that cannot be read is refused when a secret was attached [proxy.go:upstream].
 - Interim responses are dropped when a secret was attached [proxy.go:finalOnly].
 - The upstream certificate is verified, and proxy variables are ignored [proxy.go:NewTransport].
+- A connection is reused only under the roots it was verified against [proxy.go:transport].
 
 ## Side effects
 

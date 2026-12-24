@@ -43,7 +43,7 @@ Notes on the remaining risks:
 
 - **T-06**: masking covers plain, base64, URL-escaped and JSON-escaped spellings. Limit each rule to paths that do not echo credentials.
 - **T-10**: an agent under the same account can read process memory, replace the program or capture the password. Until this closes, run the server and operator commands under a separate account.
-- **T-11**: a program that connects directly has no secret, but rules and audit do not apply to it.
+- **T-11**: rules and audit do not apply to a program that connects directly. It has no secret from the vault, but it can use credentials it finds on disk. An agent has done this unprompted: it cleared the proxy variables after a refusal and used the operator's own cluster credentials. Keep such credentials out of reach of the agent.
 - **T-12**: password checks run one at a time to bound memory, so a flood delays the operator.
 - **T-13**: someone who can write the vault file can put back an older copy with its older rules and secrets.
 - **T-14**: `run` asks for no password while the server runs, and an agent can edit `lend.yaml`. A hostile agent can therefore use the rules of another agent, or open a new session after its own expired or was revoked. To take access away, remove the rule or stop the server.

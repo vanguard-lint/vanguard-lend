@@ -18,6 +18,7 @@ Parses the rule file and decides each request. It does no I/O.
 - `Set.Reachable(agent, scheme, host, port)` tells whether an allow rule names the destination [rule.go:Reachable].
 - `Set.HasAgent(agent)` tells whether an allow rule names the agent [rule.go:HasAgent].
 - `Set.Secrets(agent)` lists the secret names in use; an empty agent selects all rules [rule.go:Secrets].
+- `Set.Roots(host, port)` returns the private authorities listed for a destination, or nil [rule.go:Roots].
 - `ValidSecretName(name)` rejects malformed names and names of common environment variables [rule.go:ValidSecretName].
 
 ## Invariants

@@ -39,7 +39,7 @@ Both speak plain HTTP and carry the operator password or session tokens. The ser
 `run` and every command that needs the operator password start the server when nothing listens on the API address. `status` and `server stop` never start it. If something listens there but gives no answer within 5 seconds, the command fails and starts nothing.
 
 1. The command asks for the operator password. If no vault exists, it asks for a new password twice.
-2. It starts `vanguard-lend server` as a background process and passes the password through standard input, so the password is absent from arguments and environment.
+2. It starts `vanguard-lend server` as a background process and passes the password through the standard input of that process, so the password is absent from arguments and environment.
 3. It waits until the server answers. If the server exits first, the command fails with the server's last message.
 
 The background server has no terminal, is not part of an agent's job object and keeps running after the command ends. It writes messages to `~/.vanguard/lend/server/server.log`. A start empties that file when it is larger than 1 MiB.
@@ -64,9 +64,10 @@ The directory file is `lend.yaml` in the working directory or its nearest parent
 ```yaml
 agent: coder
 command: [claude]
+env: { KUBECONFIG: /path/to/read-only.yaml }
 ```
 
-Unknown keys are errors. An agent can edit this file, so `run` prints its path and the agent and command taken from it. The file cannot add access: the rules in the vault still decide.
+`env` adds variables to the agent environment. It cannot replace the variables that `run` sets itself. Unknown keys are errors. An agent can edit this file, so `run` prints its path and everything taken from it. The file cannot add access: the rules in the vault still decide.
 
 The agent environment is the operator's environment with these changes:
 
@@ -88,7 +89,7 @@ A session lasts 8 hours by default and between 1 minute and 24 hours by choice. 
 4. **Decide.** The rules decide as described below.
 5. **Read the secret**, if the rule attaches one.
 6. **Record.** The decision is written to the audit log. If that fails, the request is answered with 500 and not forwarded.
-7. **Forward.** The proxy replaces the header the rule controls and sends the request over a connection verified against the system's certificate roots. It does not follow redirects.
+7. **Forward.** The proxy replaces the header the rule controls and sends the request over a connection verified against the system's certificate roots, or against the authority that the rule file lists for that host. It does not follow redirects.
 8. **Mask.** If a secret was attached, its known spellings in response headers, body and trailers become asterisks of the same length. Interim (1xx) responses to such a request are dropped.
 
 When a session ends, its open requests are cancelled.
@@ -108,6 +109,21 @@ A request is described by agent, method, scheme, host, port and escaped path. Qu
 A host without a port matches the default port of the scheme only. `*.example.com` matches every subdomain and not `example.com`.
 
 A rule may attach a secret only when its scheme is HTTPS.
+
+## Private certificate authorities
+
+The `upstreams` list of the rule file names servers whose certificate the system does not trust:
+
+```yaml
+upstreams:
+  - host: 192.0.2.10:6443
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+```
+
+The listed certificates replace the system roots for that host and port, and affect no other host. The rule file holds the certificates themselves, so a later change to a file on disk cannot change what the proxy trusts. Verification cannot be turned off.
 
 ## Denial reasons
 
