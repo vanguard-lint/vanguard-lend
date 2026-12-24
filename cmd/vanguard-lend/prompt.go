@@ -24,8 +24,20 @@ func password(prompt string) (string, error) {
 	return p, nil
 }
 
+// stdinTaken is set when standard input carries a value, so prompts must use
+// the terminal itself.
+var stdinTaken bool
+
 func hidden(prompt string) (string, error) {
-	fd := int(os.Stdin.Fd())
+	in := os.Stdin
+	if stdinTaken {
+		var err error
+		if in, err = os.OpenFile(terminalDevice, os.O_RDWR, 0); err != nil {
+			return "", fmt.Errorf("open the terminal: %w", err)
+		}
+		defer in.Close()
+	}
+	fd := int(in.Fd())
 	if !term.IsTerminal(fd) {
 		return "", errors.New("standard input is not a terminal")
 	}

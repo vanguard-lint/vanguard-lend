@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +22,13 @@ const (
 	defaultAPI   = "127.0.0.1:14331"
 	defaultProxy = "127.0.0.1:14332"
 )
+
+func init() {
+	// `go install` records the module version instead of using -ldflags.
+	if info, ok := debug.ReadBuildInfo(); ok && version == "dev" && info.Main.Version != "" {
+		version = strings.TrimPrefix(info.Main.Version, "v")
+	}
+}
 
 // exitError carries a child exit code through cobra.
 type exitError int
@@ -72,9 +81,12 @@ func unlocked(cmd *cobra.Command) (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = c.Health(cmd.Context())
+	h, err := c.Health(cmd.Context())
 	if errors.Is(err, client.ErrNoServer) {
-		err = startServer(cmd, c)
+		return c, startServer(cmd, c)
+	}
+	if err == nil && h.Version != version {
+		fmt.Fprintln(os.Stderr, "vanguard lend: the running server is another version; `vanguard lend server stop` ends it and the next command starts this one")
 	}
 	return c, err
 }

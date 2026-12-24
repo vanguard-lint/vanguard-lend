@@ -48,6 +48,7 @@ func secretCmd() *cobra.Command {
 			if err := rule.ValidSecretName(args[0]); err != nil {
 				return err
 			}
+			stdinTaken = stdin
 			c, err := operator(cmd)
 			if err != nil {
 				return err

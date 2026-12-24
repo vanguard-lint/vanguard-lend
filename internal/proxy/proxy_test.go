@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +80,9 @@ type fixture struct {
 	upstream string // https://api.test:PORT
 	hits     chan *http.Request
 	roots    *x509.CertPool
+	rules    atomic.Pointer[rule.Set]
+	system   *x509.CertPool // stands in for the system roots
+	upCA     string
 }
 
 // newFixture runs a TLS upstream reachable as api.test and other.test.
@@ -117,20 +122,29 @@ rules:
 	}
 	upRoots := x509.NewCertPool()
 	upRoots.AddCert(up.Certificate())
-	transport := NewTransport()
-	transport.TLSClientConfig = &tls.Config{RootCAs: upRoots, ServerName: "example.com"}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if strings.HasPrefix(addr, "plain.test") {
-			addr = plainAddr
-		} else {
-			addr = upAddr
+	f.rules.Store(set)
+	f.system = upRoots
+	f.upCA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw}))
+	transport := func(roots *x509.CertPool) *http.Transport {
+		if roots == nil {
+			roots = f.system
 		}
-		return new(net.Dialer).DialContext(ctx, network, addr)
+		tr := NewTransport(roots)
+		tr.TLSClientConfig.ServerName = "example.com"
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if strings.HasPrefix(addr, "plain.test") {
+				addr = plainAddr
+			} else {
+				addr = upAddr
+			}
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		}
+		t.Cleanup(tr.CloseIdleConnections)
+		return tr
 	}
-	t.Cleanup(transport.CloseIdleConnections)
 
 	srv := httptest.NewServer(&Proxy{
-		Sessions: f.sessions, Rules: func() *rule.Set { return set }, Store: f.store,
+		Sessions: f.sessions, Rules: f.rules.Load, Store: f.store,
 		CA: authority, Transport: transport, Log: log.New(io.Discard, "", 0),
 	})
 	t.Cleanup(srv.Close)
@@ -396,6 +410,50 @@ func TestUnreadableEncodingIsRefused(t *testing.T) {
 	if e := f.store.last(); e.Status != http.StatusBadGateway {
 		t.Fatalf("audit = %+v", e)
 	}
+}
+
+func TestPrivateAuthority(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	host := strings.TrimPrefix(f.upstream, "https://")
+	apply := func(ca, caHost string) {
+		t.Helper()
+		set, err := rule.Parse(fmt.Appendf(nil, `
+version: 1
+upstreams: [{host: %q, ca: %q}]
+rules:
+  - {name: read, agents: [coder], hosts: [%q], methods: [GET], paths: [/*], effect: allow, inject: {type: bearer, secret: TOKEN}}
+`, caHost, ca, host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.rules.Store(set)
+	}
+	refused := func(why string) {
+		t.Helper()
+		resp, _ := f.do(t, "GET", f.upstream+"/x", nil)
+		if resp.StatusCode != http.StatusBadGateway || len(f.hits) != 0 {
+			t.Fatalf("%s: got %d, upstream hits %d", why, resp.StatusCode, len(f.hits))
+		}
+	}
+	other, err := ca.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.system = x509.NewCertPool() // the system does not know the upstream
+
+	apply(f.upCA, "elsewhere.test")
+	refused("an authority listed for another host")
+	apply(string(other.CertPEM()), host)
+	refused("the wrong authority")
+	apply(f.upCA, host)
+	if resp, body := f.do(t, "GET", f.upstream+"/x", nil); resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("the right authority: %d %s", resp.StatusCode, body)
+	}
+	<-f.hits
+	apply(string(other.CertPEM()), host)
+	refused("a connection opened under the earlier rules")
 }
 
 func TestRedirectIsNotFollowed(t *testing.T) {

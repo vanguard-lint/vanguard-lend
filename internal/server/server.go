@@ -33,6 +33,8 @@ const (
 
 // Server owns the vault, the active rules and the live sessions.
 type Server struct {
+	Version string // reported by the health route
+
 	vault     *vault.Vault
 	sessions  *session.Manager
 	ca        *ca.Authority
@@ -109,7 +111,7 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 	s.proxyAddr = proxyListener.Addr().String()
 	p := &proxy.Proxy{
 		Sessions: s.sessions, Rules: s.rules.Load, Store: s.vault,
-		CA: s.ca, Transport: proxy.NewTransport(), Log: s.log,
+		CA: s.ca, Transport: proxy.NewTransport, Log: s.log,
 	}
 	servers := []*http.Server{
 		{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, ErrorLog: s.log},
@@ -186,13 +188,14 @@ func (s *Server) operator(next http.HandlerFunc) http.Handler {
 // Health describes a running server.
 type Health struct {
 	Status    string `json:"status"`
+	Version   string `json:"version"`
 	ProxyAddr string `json:"proxy_addr"`
 	Rules     int    `json:"rules"`
 	Sessions  int    `json:"sessions"`
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	send(w, http.StatusOK, Health{"ok", s.proxyAddr, len(s.rules.Load().Rules), len(s.sessions.List())})
+	send(w, http.StatusOK, Health{"ok", s.Version, s.proxyAddr, len(s.rules.Load().Rules), len(s.sessions.List())})
 }
 
 func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {

@@ -25,7 +25,7 @@ func runCmd() *cobra.Command {
 			"  agent: coder\n  command: [claude]",
 		Example: "  vanguard lend run --agent coder -- claude",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			agent, args, err := fillFromProject(agent, args)
+			p, err := resolveRun(agent, args)
 			if err != nil {
 				return err
 			}
@@ -47,7 +47,7 @@ func runCmd() *cobra.Command {
 			if err := launch.WriteCA(caPath, pem); err != nil {
 				return fmt.Errorf("write CA certificate: %w", err)
 			}
-			grant, err := c.StartSession(cmd.Context(), agent, ttl)
+			grant, err := c.StartSession(cmd.Context(), p.Agent, ttl)
 			if err != nil {
 				return err
 			}
@@ -58,9 +58,9 @@ func runCmd() *cobra.Command {
 					fmt.Fprintf(os.Stderr, "vanguard lend: session %s stays open until %s: %v\n", grant.ID, stamp(grant.ExpiresAt), err)
 				}
 			}()
-			fmt.Fprintf(os.Stderr, "vanguard lend: session %s for agent %s, expires %s\n", grant.ID, agent, stamp(grant.ExpiresAt))
-			env := launch.Env(os.Environ(), proxy.URL(grant.ProxyAddr, grant.Token), caPath, grant.Secrets)
-			code, err := launch.Run(args, env)
+			fmt.Fprintf(os.Stderr, "vanguard lend: session %s for agent %s, expires %s\n", grant.ID, p.Agent, stamp(grant.ExpiresAt))
+			env := launch.Env(append(os.Environ(), p.environ()...), proxy.URL(grant.ProxyAddr, grant.Token), caPath, grant.Secrets)
+			code, err := launch.Run(p.Command, env)
 			if err != nil {
 				return err
 			}

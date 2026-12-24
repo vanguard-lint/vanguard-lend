@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 			main()
 			os.Exit(0)
 		}
+		fmt.Printf("config=%s ", os.Getenv("KUBECONFIG"))
 		fmt.Printf("token=%s password=%q proxied=%v\n", os.Getenv("GITHUB_TOKEN"),
 			os.Getenv(launch.PasswordEnv), strings.Contains(os.Getenv("HTTPS_PROXY"), "vls_"))
 		os.Exit(7)
@@ -165,13 +166,13 @@ func TestBackgroundServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, "project", projectFile)
-	if err := os.WriteFile(file, fmt.Appendf(nil, "agent: coder\ncommand: ['%s']\n", os.Args[0]), 0o600); err != nil {
+	if err := os.WriteFile(file, fmt.Appendf(nil, "agent: coder\ncommand: ['%s']\nenv: {KUBECONFIG: read-only.yaml, HTTPS_PROXY: ''}\n", os.Args[0]), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	inside := c
 	inside.dir = sub
 	out := inside.run(7, "", "run")
-	for _, want := range []string{"started in the background", projectFile, `agent "coder"`, "token=" + launch.Placeholder, `password=""`} {
+	for _, want := range []string{"started in the background", projectFile, `agent "coder"`, "config=read-only.yaml", "proxied=true", "token=" + launch.Placeholder, `password=""`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q does not contain %q", out, want)
 		}
@@ -231,7 +232,7 @@ func TestProjectFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := fillFromProject("", nil); err == nil {
+	if _, err := resolveRun("", nil); err == nil {
 		t.Fatal("run needs an agent")
 	}
 	write(root, "agent: outer\ncommand: [tool, --flag]\n")
@@ -245,27 +246,40 @@ func TestProjectFile(t *testing.T) {
 		{"", []string{"other"}, "outer [other]"},
 		{"mine", []string{"other"}, "mine [other]"},
 	} {
-		agent, args, err := fillFromProject(tc.agent, tc.args)
-		if got := fmt.Sprint(agent, " ", args); err != nil || got != tc.want {
-			t.Errorf("%q %q: got %s, %v; want %s", tc.agent, tc.args, got, err, tc.want)
+		p, err := resolveRun(tc.agent, tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(p.Agent, " ", p.Command); got != tc.want {
+			t.Errorf("%q %q: got %s; want %s", tc.agent, tc.args, got, tc.want)
 		}
 	}
 	write(sub, "agent: inner\n")
-	if _, _, err := fillFromProject("", nil); err == nil {
+	if _, err := resolveRun("", nil); err == nil {
 		t.Error("the nearest file has no command, so run must refuse")
 	}
+	write(sub, "agent: a\ncommand: [b]\nenv: {'BAD NAME': x}\n")
+	if _, err := resolveRun("", nil); err == nil {
+		t.Error("an invalid variable name must be refused")
+	}
 	write(sub, "agent: inner\nsecret: x\n")
-	if _, _, err := fillFromProject("", nil); err == nil {
+	if _, err := resolveRun("", nil); err == nil {
 		t.Error("unknown keys must be refused")
 	}
 }
 
 func TestExampleRules(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "rules.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	files, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.yaml"))
+	if err != nil || len(files) < 2 {
+		t.Fatalf("examples: %v, %v", files, err)
 	}
-	if _, err := rule.Parse(raw); err != nil {
-		t.Fatal(err)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rule.Parse(raw); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
 	}
 }

@@ -163,3 +163,17 @@ func TestParseRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestUpstreamsRejected(t *testing.T) {
+	for name, entry := range map[string]string{
+		"no certificate": `{host: a.test, ca: nothing}`,
+		"private key":    `{host: a.test, ca: "-----BEGIN PRIVATE KEY-----"}`,
+		"wildcard":       `{host: "*.a.test", ca: x}`,
+		"no host":        `{ca: x}`,
+		"unknown key":    `{host: a.test, ca: x, insecure: true}`,
+	} {
+		if _, err := Parse([]byte("version: 1\nrules: []\nupstreams: [" + entry + "]\n")); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

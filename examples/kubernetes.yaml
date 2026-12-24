@@ -1,0 +1,30 @@
+# Read-only access to a Kubernetes cluster for the agent "coder".
+#
+# K8S_TOKEN should belong to a service account that is bound to the built-in
+# ClusterRole "view". The cluster then refuses writes too, whatever this file
+# says. In the agent's kubeconfig, point certificate-authority to
+# ~/.vanguard/lend/ca.pem and use any placeholder as the token.
+version: 1
+default: deny
+upstreams:
+  - host: cluster.example.com:6443
+    # Replace this with your cluster's certificate-authority-data, decoded.
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      MIIBTjCB9aADAgECAgEBMAoGCCqGSM49BAMCMBcxFTATBgNVBAMTDGV4YW1wbGUg
+      b25seTAeFw0yMzExMTQyMjEzMjBaFw0zMzA1MTgwMzMzMjBaMBcxFTATBgNVBAMT
+      DGV4YW1wbGUgb25seTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABD+l8UmtiQ4b
+      S/TXo7wSKH0K4cbFnBWySS7NvSX5Ko+3Wfwd0/6hGFHt0+nuTzHPycC/ugAMpqTx
+      gjeUrzMB0E+jMjAwMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0OBBYEFPIcwzk0CNUD
+      bgTrY0Y0pjiQ1hkcMAoGCCqGSM49BAMCA0gAMEUCIQCpoRl08dNiMq1hLOUmj7IB
+      jjuMMApZWP5jwVlxwQDylAIgb4n573QsfNQYLbWRooRU06FSDHCVrS2Ljo6kBT+Y
+      3Ps=
+      -----END CERTIFICATE-----
+rules:
+  - name: k8s-read
+    agents: [coder]
+    hosts: ["cluster.example.com:6443"]
+    methods: [GET]
+    paths: [/api, /api/*, /apis, /apis/*, /openapi/*, /version]
+    effect: allow
+    inject: { type: bearer, secret: K8S_TOKEN }

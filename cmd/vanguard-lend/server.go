@@ -67,6 +67,7 @@ func serverCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			srv.Version = version
 			fmt.Fprintf(os.Stderr, "vault  %s\napi    http://%s\nproxy  http://%s\n", dbPath, api.Addr(), px.Addr())
 			return srv.Serve(ctx, api, px)
 		},

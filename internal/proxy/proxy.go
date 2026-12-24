@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"log"
@@ -54,21 +55,39 @@ type Store interface {
 
 // Proxy implements http.Handler for the proxy listener.
 type Proxy struct {
-	Sessions  *session.Manager
-	Rules     func() *rule.Set
-	Store     Store
-	CA        *ca.Authority
-	Transport http.RoundTripper
+	Sessions *session.Manager
+	Rules    func() *rule.Set
+	Store    Store
+	CA       *ca.Authority
+	// Transport builds the upstream transport for a set of roots; nil means
+	// the system roots.
+	Transport func(roots *x509.CertPool) *http.Transport
 	Log       *log.Logger
+
+	transports sync.Map // *x509.CertPool -> *http.Transport
+}
+
+// transport keeps connections that were verified against different roots
+// apart, so a connection is never reused under another trust decision.
+func (p *Proxy) transport(t target) *http.Transport {
+	var roots *x509.CertPool
+	if t.scheme == "https" {
+		roots = p.Rules().Roots(t.host, t.port)
+	}
+	if tr, ok := p.transports.Load(roots); ok {
+		return tr.(*http.Transport)
+	}
+	tr, _ := p.transports.LoadOrStore(roots, p.Transport(roots))
+	return tr.(*http.Transport)
 }
 
 // NewTransport returns the upstream transport. It ignores proxy variables and
-// verifies certificates against the system roots.
-func NewTransport() *http.Transport {
+// verifies certificates against roots, or the system roots if nil.
+func NewTransport(roots *x509.CertPool) *http.Transport {
 	return &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout: handshakeTimeout,
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        100,
 		IdleConnTimeout:     90 * time.Second,
@@ -271,7 +290,7 @@ func (p *Proxy) upstream(t target, in *rule.Inject, value string, id int64) *htt
 		}
 	}
 	rp := &httputil.ReverseProxy{
-		Transport:     p.Transport,
+		Transport:     p.transport(t),
 		FlushInterval: -1,
 		ErrorLog:      p.Log,
 		Rewrite: func(pr *httputil.ProxyRequest) {

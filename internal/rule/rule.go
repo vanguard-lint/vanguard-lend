@@ -4,6 +4,7 @@ package rule
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -31,9 +32,20 @@ const (
 
 // Set is one complete rule file.
 type Set struct {
-	Version int    `yaml:"version"`
-	Default string `yaml:"default,omitempty"`
-	Rules   []Rule `yaml:"rules"`
+	Version   int        `yaml:"version"`
+	Default   string     `yaml:"default,omitempty"`
+	Upstreams []Upstream `yaml:"upstreams,omitempty"`
+	Rules     []Rule     `yaml:"rules"`
+}
+
+// Upstream names the certificate authority of a server that the system does
+// not trust.
+type Upstream struct {
+	Host string `yaml:"host"`
+	CA   string `yaml:"ca"` // PEM certificates
+
+	host  hostPattern
+	roots *x509.CertPool
 }
 
 // Rule matches a request on every listed dimension.
@@ -131,6 +143,15 @@ func Parse(raw []byte) (*Set, error) {
 	if set.Default != "" && set.Default != Deny {
 		return nil, fmt.Errorf("default must be %q, got %q", Deny, set.Default)
 	}
+	for i := range set.Upstreams {
+		u := &set.Upstreams[i]
+		if err := u.normalize(); err != nil {
+			return nil, fmt.Errorf("upstream %d (%q): %w", i+1, u.Host, err)
+		}
+		if slices.ContainsFunc(set.Upstreams[:i], func(o Upstream) bool { return o.host == u.host }) {
+			return nil, fmt.Errorf("upstream %q is listed twice", u.Host)
+		}
+	}
 	seen := map[string]bool{}
 	for i := range set.Rules {
 		r := &set.Rules[i]
@@ -143,6 +164,38 @@ func Parse(raw []byte) (*Set, error) {
 		seen[r.Name] = true
 	}
 	return &set, nil
+}
+
+func (u *Upstream) normalize() error {
+	p, err := parseHostPattern(u.Host)
+	if err != nil {
+		return err
+	}
+	if p.wildcard {
+		return errors.New("host must not be a wildcard")
+	}
+	if p.port == 0 {
+		p.port = DefaultPort("https")
+	}
+	if strings.Contains(u.CA, "PRIVATE KEY") {
+		return errors.New("ca must hold certificates only, not a private key")
+	}
+	u.host, u.roots = p, x509.NewCertPool()
+	if !u.roots.AppendCertsFromPEM([]byte(u.CA)) {
+		return errors.New("ca holds no PEM certificate")
+	}
+	return nil
+}
+
+// Roots returns the authorities that may sign the certificate of an HTTPS
+// destination, or nil for the system's own.
+func (s *Set) Roots(host string, port int) *x509.CertPool {
+	for _, u := range s.Upstreams {
+		if u.host.match("https", host, port) {
+			return u.roots
+		}
+	}
+	return nil
 }
 
 func (r *Rule) normalize() error {
