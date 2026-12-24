@@ -37,7 +37,7 @@ Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has n
 | T-11 | Agent bypasses the proxy | S1 | OPEN | network isolation for agents |
 | T-12 | Local process floods the API | S2 | ACCEPTED | server leaves loopback |
 | T-13 | Old vault file is restored | S1 | ACCEPTED | shared or remote vault storage |
-| T-14 | Agent edits `lend.yaml` to run under another agent name | S1 | ACCEPTED | agents get separate accounts |
+| T-14 | Local process or agent starts a session under any agent name | S1 | ACCEPTED | agents get separate accounts |
 
 Notes on the remaining risks:
 
@@ -46,7 +46,7 @@ Notes on the remaining risks:
 - **T-11**: a program that connects directly has no secret, but rules and audit do not apply to it.
 - **T-12**: password checks run one at a time to bound memory, so a flood delays the operator.
 - **T-13**: someone who can write the vault file can put back an older copy with its older rules and secrets.
-- **T-14**: `run` prints the agent and command from the file before it asks for the password. The operator must read that line.
+- **T-14**: `run` asks for no password while the server runs, and an agent can edit `lend.yaml`. A hostile agent can therefore use the rules of another agent, or open a new session after its own expired or was revoked. To take access away, remove the rule or stop the server.
 
 ## Verification
 

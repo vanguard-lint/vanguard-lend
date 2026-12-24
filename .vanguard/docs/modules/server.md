@@ -23,7 +23,8 @@ Owns the vault, the active rules and the sessions. `internal/client` is the matc
 ## Invariants
 
 - Addresses that are not loopback are refused by server and client [server.go:Listen, client.go:New].
-- Every route except health, CA and own-session close needs the operator password [server.go:Handler, server.go:operator].
+- Every route except health, CA, session start and own-session close needs the operator password [server.go:Handler, server.go:operator].
+- A web page cannot start a session [server.go:createSession].
 - No route returns a secret value [server.go:listSecrets].
 - Active rules name only stored secrets [server.go:applyRules, server.go:deleteSecret].
 - A rejected rule file leaves the active rules unchanged [server.go:applyRules].

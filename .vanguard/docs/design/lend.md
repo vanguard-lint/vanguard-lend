@@ -36,7 +36,7 @@ Both speak plain HTTP and carry the operator password or session tokens. The ser
 
 ## Starting and stopping the server
 
-A command that needs the operator password starts the server when nothing listens on the API address. `status` and `server stop` never start it. If something listens there but gives no answer within 5 seconds, the command fails and starts nothing.
+`run` and every command that needs the operator password start the server when nothing listens on the API address. `status` and `server stop` never start it. If something listens there but gives no answer within 5 seconds, the command fails and starts nothing.
 
 1. The command asks for the operator password. If no vault exists, it asks for a new password twice.
 2. It starts `vanguard-lend server` as a background process and passes the password through standard input, so the password is absent from arguments and environment.
@@ -50,7 +50,7 @@ The background server has no terminal, is not part of an agent's job object and 
 
 `vanguard lend run --agent NAME -- COMMAND` performs these steps in order:
 
-1. Ask for the operator password, unless `VANGUARD_LEND_PASSWORD` is set, and start the server if needed.
+1. Start the server if none is running, which asks for the operator password. A running server is already unlocked, so `run` does not ask again.
 2. Fetch the public CA certificate and write it to `~/.vanguard/lend/ca.pem`, with a curl configuration beside it.
 3. Create a session. The server refuses an agent that no allow rule names.
 4. Build the agent environment.
@@ -66,7 +66,7 @@ agent: coder
 command: [claude]
 ```
 
-Unknown keys are errors. An agent can edit this file, so `run` prints its path and the agent and command taken from it before it asks for the password. The file cannot add access: the rules in the vault still decide.
+Unknown keys are errors. An agent can edit this file, so `run` prints its path and the agent and command taken from it. The file cannot add access: the rules in the vault still decide.
 
 The agent environment is the operator's environment with these changes:
 
@@ -160,10 +160,12 @@ Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authenti
 | `PUT /v1/rules` | operator |
 | `POST /v1/rules/test` | operator |
 | `GET /v1/sessions` | operator |
-| `POST /v1/sessions` | operator |
+| `POST /v1/sessions` | open, except to web pages |
 | `DELETE /v1/sessions/{id}` | operator |
 | `GET /v1/audit` | operator |
 | `POST /v1/shutdown` | operator |
+
+Any local process can start a session while the server runs. The session gives it the requests that the rules allow for the agent it names, and never a secret value. The route refuses a request with an `Origin` header, which browsers add to a cross-site `POST`.
 
 Every route rejects a request whose `Host` header is not loopback, which stops web pages that use DNS rebinding.
 
