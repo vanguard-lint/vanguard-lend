@@ -317,6 +317,95 @@ async function services() {
   ];
 }
 
+// ---- Proposals
+
+const STATES = { pending: ["Waiting", "warn"], allowed: ["Allowed", "good"], denied: ["Denied", "bad"], expired: ["Expired", "muted"] };
+const target = (r) => `${r.schemes[0]}://${r.hosts[0]}${r.paths[0]}`;
+
+function attached(inject) {
+  if (!inject) return "None";
+  if (inject.type === "basic") return `${inject.secret}, as the password of ${inject.username}`;
+  if (inject.type === "header") return `${inject.secret}, in ${inject.header}: ${inject.prefix ?? ""}…`;
+  return `${inject.secret}, in Authorization: Bearer …`;
+}
+
+function proposalSheet(p) {
+  const alerts = [...p.warnings];
+  if (p.missing_secret) alerts.unshift(`${p.rule.inject.secret} is not stored. Add it on the Credentials page before you allow this.`);
+  const note = input({ placeholder: "optional" });
+  const noteField = field("Note for the agent", note);
+  const always = h("p", { class: "warn" }, `Every later session of ${p.rule.agents[0]} gets this access. It becomes the service ${p.rule.name}. Applying a rules.yaml from a project replaces it.`);
+  const picked = () => decision.querySelector("input:checked")?.value;
+  const sync = () => { noteField.hidden = picked() !== "deny"; always.hidden = picked() !== "always"; };
+  const decision = choices("Decision", "radio", "decision", [["3600", "Allow 1 hour"], ["28800", "Allow 8 hours"], ["always", "Allow always"], ["deny", "Deny"]], [], sync);
+  sync();
+  dialog("sheet", "Review proposal", [
+    h("div", { class: "request mono break" }, h("b", {}, p.rule.methods.join(", ")), " ", target(p.rule)),
+    alerts.length > 0 && h("ul", { class: "notice list" }, alerts.map((text) => h("li", {}, text))),
+    h("dl", { class: "facts" }, [["Agent", p.rule.agents[0]], ["Session", p.session], ["Credential", attached(p.rule.inject)], ["Asked", new Date(p.created_at).toLocaleString()], ["Agent's reason", p.reason]]
+      .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    decision, always, noteField,
+  ].filter(Boolean), {
+    submit: "Confirm",
+    onsubmit: async () => {
+      const choice = picked();
+      if (!choice) throw new Error("Choose a decision.");
+      const path = `/v1/proposals/${seg(p.id)}`;
+      if (choice === "deny") await api("POST", `${path}/deny`, { note: note.value });
+      else await api("POST", `${path}/allow`, choice === "always" ? { always: true } : { ttl_seconds: Number(choice) });
+      toast(choice === "deny" ? "Denied" : "Allowed");
+      render();
+    },
+  });
+}
+
+async function proposals() {
+  const list = (await api("GET", "/v1/proposals")).reverse();
+  list.sort((a, b) => (b.state === "pending") - (a.state === "pending"));
+  return [
+    heading("Proposals"),
+    table([
+      { title: "Request", cell: (p) => [h("div", { class: "mono break" }, h("b", {}, p.rule.methods.join(", ")), " ", target(p.rule)), h("div", { class: "muted break" }, p.reason)] },
+      { title: "Credential", cell: (p) => h("span", { class: p.rule.inject ? "mono" : "muted" }, p.rule.inject?.secret ?? "None") },
+      { title: "Agent", cell: (p) => p.rule.agents[0] },
+      { title: "State", cell: (p) => [h("span", { class: STATES[p.state][1] }, STATES[p.state][0]),
+        p.state === "allowed" && h("div", { class: "muted" }, p.always ? "always" : `until ${new Date(p.expires_at).toLocaleTimeString([], { timeStyle: "short" })}`)].filter(Boolean) },
+      { title: "", end: true, cell: (p) => {
+        if (p.state === "pending") return button("Review", { kind: "secondary", onclick: () => proposalSheet(p) });
+        if (p.state !== "allowed" || p.always) return "";
+        return rowMenu(p.id, [{ label: "End access", danger: true, onclick: () => confirmDelete("End access", `"${p.rule.agents[0]}" loses this access now. Requests that are already open run to their end.`, "End access",
+          async () => { await api("POST", `/v1/proposals/${seg(p.id)}/deny`, {}); toast("Access ended"); render(); }) }]);
+      } },
+    ], list, { empty: "No proposals", hint: "An agent that was refused can ask for access with `vanguard-lend request`." }),
+  ];
+}
+
+// watch keeps the number of waiting proposals visible on every page.
+let seen = "";
+async function watch() {
+  if (!sessionStorage.getItem(TOKEN) || document.hidden) return;
+  let list;
+  try {
+    list = await api("GET", "/v1/proposals");
+  } catch {
+    return; // the page itself reports failures
+  }
+  const waiting = list.filter((p) => p.state === "pending").length;
+  document.title = document.title.replace(/^\(\d+\) /, "");
+  if (waiting) document.title = `(${waiting}) ${document.title}`;
+  const count = document.querySelector(".sidebar .count");
+  if (count) {
+    count.textContent = waiting || "";
+    count.hidden = !waiting;
+  }
+  const now = JSON.stringify(list);
+  const busy = document.querySelector("dialog, .menu") || document.querySelector(".content")?.contains(document.activeElement);
+  if (now === seen || busy) return;
+  const first = seen === "";
+  seen = now;
+  if (!first && location.hash === "#proposals") render();
+}
+
 // ---- Credentials
 
 function secretSheet(name) {
@@ -497,6 +586,7 @@ async function settings() {
 
 const PAGES = {
   services: ["Services", services],
+  proposals: ["Proposals", proposals],
   credentials: ["Credentials", credentials],
   logs: ["Logs", logsPage],
   agents: ["Agents", agents],
@@ -540,7 +630,7 @@ function brand() {
 function sidebar(current) {
   return h("nav", { class: "sidebar", "aria-label": "Pages" }, brand(),
     Object.entries(PAGES).map(([key, [title]]) =>
-      h("a", { class: key === "settings" ? "link last" : "link", href: `#${key}`, "aria-current": key === current && "page" }, title)),
+      h("a", { class: key === "settings" ? "link last" : "link", href: `#${key}`, "aria-current": key === current && "page" }, title, key === "proposals" && h("span", { class: "count", hidden: true }))),
     h("div", { class: "tools" },
       themeButton(),
       h("a", { class: "icon-button", href: "https://github.com/vanguard-lint/vanguard-lend#readme", target: "_blank", rel: "noopener noreferrer", title: "Docs", "aria-label": "Docs" }, icon("docs")),
@@ -600,8 +690,11 @@ async function render() {
   if (mine !== drawing) return; // another page was opened meanwhile
   root.replaceChildren(h("div", { class: "page" }, sidebar(key), h("main", { class: "content" }, content.filter(Boolean))));
   document.querySelector(".sidebar [aria-current]").scrollIntoView({ block: "nearest", inline: "nearest" });
+  watch();
 }
 
 setTheme(localStorage.getItem(THEME) === "light" ? "light" : "dark");
 window.addEventListener("hashchange", render);
+document.addEventListener("visibilitychange", watch);
+setInterval(watch, POLL_MS);
 render();

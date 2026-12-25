@@ -21,6 +21,7 @@ vanguard-lend lets an agent call HTTP APIs with credentials it never sees. This 
 - **Agent**: a name used in rules, such as `coder`. The operator picks it when starting a process with `run`.
 - **Session**: one run of an agent. It has a random token, an expiry and an id.
 - **Upstream**: the API server a request is meant for.
+- **Proposal**: a request from an agent for access that no rule gives it. The operator allows or denies it.
 - **Vault**: the SQLite file with secrets, rules, the proxy certificate authority (CA) and the audit log.
 
 ## Parts
@@ -48,7 +49,7 @@ The background server has no terminal, is not part of an agent's job object and 
 
 ## Web page
 
-`vanguard lend ui` opens `http://127.0.0.1:14331/` in the browser and starts the server first if none is running. The page shows services (the rules), credentials, the audit log, agents, sessions and the server's settings. It does everything through the API and holds no data of its own.
+`vanguard lend ui` opens `http://127.0.0.1:14331/` in the browser and starts the server first if none is running. The page shows services (the rules), proposals, credentials, the audit log, agents, sessions and the server's settings. It does everything through the API and holds no data of its own.
 
 - **Login**: the operator password is exchanged for a login token that lasts 2 hours. A login cannot extend itself, and it ends at log out or when the server stops.
 - **Token storage**: the page keeps the token in the session storage of its tab and sends it in a header. It is not a cookie, because browsers send a cookie to every port of a host, so a development server started by an agent would receive it.
@@ -85,6 +86,7 @@ The agent environment is the operator's environment with these changes:
 - Certificate variables of common tools point to the CA certificate.
 - Loopback addresses bypass the proxy, so local development servers keep working.
 - A variable with the name of a secret from the agent's rules is set to a placeholder. A real token in the operator's shell is not inherited under that name.
+- `VANGUARD_LEND_ADDR` holds the API address, for `request`.
 - `VANGUARD_LEND_PASSWORD` is removed.
 
 On Windows the command runs in a job object, so processes it leaves behind end with it. On other systems only the command itself is waited for.
@@ -120,6 +122,41 @@ A host without a port matches the default port of the scheme only. `*.example.co
 
 A rule that attaches a secret names exactly one scheme. The default is HTTPS. With `schemes: [http]` the secret travels in clear text between the proxy and the server, so the operator must write it out. A rule for both schemes is refused, because the agent could then choose clear text.
 
+## Proposals
+
+An agent whose request was refused can ask for access:
+
+```sh
+vanguard-lend request GET https://api.example.com/v1/items --secret API_TOKEN --reason "list the items"
+```
+
+1. The command sends the proposal with the session token it finds in `HTTPS_PROXY`. It needs no password and never starts a server.
+2. The server refuses a proposal that a deny rule covers. If the rules already allow the request, it says so and stores nothing.
+3. The operator sees the proposal on the Proposals page or with `proposal list`, and allows it for a time, allows it always or denies it.
+4. The command waits up to 90 seconds by default and reports the decision. Running it again with the same request continues to wait.
+
+A proposal names one or more methods, one scheme, one host without a wildcard and one path that may end with `*`. It may name a secret and how to attach it. It never holds a secret value.
+
+- **Allowed for a time**: 1 minute to 24 hours. The access belongs to the session that asked and ends with that session. The operator can end it earlier. Requests that are already open run to their end.
+- **Allowed always**: a rule named `proposal-ID` for that agent is added to the stored rule file. A later `rule apply` replaces it, as it replaces every rule.
+- **Denied**: the same request from the same session stays denied, so an agent cannot repeat it until the operator gives in.
+
+Rules from proposals come after the stored rules. Deny rules therefore win, and a stored allow rule keeps deciding the requests it matches.
+
+The operator sees a warning when:
+
+- no stored rule sends this secret to this host, because a wrong host receives the secret
+- no secret is attached and no rule lets this agent reach the host
+- a method other than `GET`, `HEAD` or `OPTIONS` is asked for
+- the path covers the whole host
+- the secret would travel over HTTP
+
+A proposal whose secret is not stored cannot be allowed until the operator stores it. The agent is not told whether a secret exists.
+
+Agents choose the text of a proposal. The server accepts printable characters only and a reason of at most 500 characters. A session holds at most 5 open proposals and 50 in total. Proposals live in memory and end with their session.
+
+No link in the agent's output leads to an approval. The operator opens the page or runs the command, because a link from an agent could lead to a copy of the login page.
+
 ## Private certificate authorities
 
 The `upstreams` list of the rule file names servers whose certificate the system does not trust:
@@ -137,7 +174,7 @@ The listed certificates replace the system roots for that host and port, and aff
 
 ## Denial reasons
 
-A refused request gets a JSON body and the reason in the `X-Vanguard-Lend` header. The header separates it from an answer of the upstream.
+A refused request gets a JSON body and the reason in the `X-Vanguard-Lend` header. The header separates it from an answer of the upstream. For `no_matching_rule` the body also has a `hint` that names the `request` command.
 
 | Reason | Status | Cause |
 |---|---|---|
@@ -195,6 +232,11 @@ Errors have the form `{"error": "..."}`. Operator routes use HTTP Basic authenti
 | `GET /v1/sessions` | operator |
 | `POST /v1/sessions` | open, except to web pages |
 | `DELETE /v1/sessions/{id}` | operator |
+| `POST /v1/proposals` | session token |
+| `GET /v1/proposals/{id}` | token of the session that asked |
+| `GET /v1/proposals` | operator |
+| `POST /v1/proposals/{id}/allow` | operator |
+| `POST /v1/proposals/{id}/deny` | operator |
 | `GET /v1/audit` | operator |
 | `POST /v1/shutdown` | operator |
 
@@ -206,4 +248,5 @@ Every route rejects a request whose `Host` header is not loopback, which stops w
 
 - `run` returns the exit code of the command, or 1 when it cannot start it.
 - `rule test` returns 0 for allow and 2 for deny.
+- `request` returns 0 when the access is allowed, 2 when it is denied and 3 when the operator has not decided yet.
 - Every other command returns 0 on success and 1 on failure.

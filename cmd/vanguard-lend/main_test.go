@@ -28,7 +28,8 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	case "agent":
-		if len(os.Args) > 1 && os.Args[1] == "server" { // started by the CLI
+		// The CLI starts the server; the agent asks for access itself.
+		if len(os.Args) > 1 && (os.Args[1] == "server" || os.Args[1] == "request") {
 			main()
 			os.Exit(0)
 		}
@@ -116,6 +117,16 @@ func TestCommandLine(t *testing.T) {
 	}
 	if out := c.run(0, "", "status"); !strings.Contains(out, "0 live sessions") {
 		t.Fatalf("the session outlived the agent: %s", out)
+	}
+	ask := []string{"request", "GET", "https://api.example.com/v1/*", "--reason", "try it", "--wait", "0s"}
+	if out := c.run(3, "", append([]string{"run", "--agent", "coder", "--", os.Args[0]}, ask...)...); !strings.Contains(out, "no decision yet") {
+		t.Fatalf("request: %s", out)
+	}
+	if out := c.run(1, "", ask...); !strings.Contains(out, "no session here") {
+		t.Fatalf("request outside a session: %s", out)
+	}
+	if out := c.run(0, "", "proposal", "list"); strings.Contains(out, "try it") {
+		t.Fatalf("the proposal outlived its session: %s", out)
 	}
 	c.run(1, "", "run", "--agent", "stranger", "--", os.Args[0])
 	c.run(1, "", "run", "--agent", "coder", "--ttl", "0s", "--", os.Args[0])

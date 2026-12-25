@@ -57,7 +57,7 @@ type Store interface {
 // Proxy implements http.Handler for the proxy listener.
 type Proxy struct {
 	Sessions *session.Manager
-	Rules    func() *rule.Set
+	Rules    func(sessionID string) *rule.Set
 	Store    Store
 	CA       *ca.Authority
 	// Transport builds the upstream transport for a set of roots; nil means
@@ -70,10 +70,10 @@ type Proxy struct {
 
 // transport keeps connections that were verified against different roots
 // apart, so a connection is never reused under another trust decision.
-func (p *Proxy) transport(t target) *http.Transport {
+func (p *Proxy) transport(s *session.Session, t target) *http.Transport {
 	var roots *x509.CertPool
 	if t.scheme == "https" {
-		roots = p.Rules().Roots(t.host, t.port)
+		roots = p.Rules(s.ID).Roots(t.host, t.port)
 	}
 	if tr, ok := p.transports.Load(roots); ok {
 		return tr.(*http.Transport)
@@ -164,7 +164,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, s *session.Sessi
 		reply(w, http.StatusBadRequest, ReasonBadRequest)
 		return
 	}
-	rules := p.Rules()
+	rules := p.Rules(s.ID)
 	if !rules.Reachable(s.Agent, "https", t.host, t.port) && !rules.Reachable(s.Agent, "http", t.host, t.port) {
 		p.deny(w, r, s, t, "", rule.Decision{Reason: rule.ReasonNoMatch})
 		return
@@ -254,7 +254,7 @@ func (p *Proxy) decide(r *http.Request, s *session.Session, t target) rule.Decis
 			return rule.Decision{Reason: ReasonMethodOverride}
 		}
 	}
-	d := p.Rules().Decide(rule.Request{
+	d := p.Rules(s.ID).Decide(rule.Request{
 		Agent: s.Agent, Method: r.Method, Scheme: t.scheme, Host: t.host, Port: t.port, Path: r.URL.EscapedPath(),
 	})
 	if d.Allow && d.Inject != nil && r.Header.Get("Upgrade") != "" {
@@ -289,7 +289,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, s *session.Sessi
 	if d.Inject != nil {
 		w = finalOnly{w}
 	}
-	p.upstream(t, d.Inject, value, id).ServeHTTP(w, r.WithContext(ctx))
+	p.upstream(s, t, d.Inject, value, id).ServeHTTP(w, r.WithContext(ctx))
 }
 
 // finalOnly drops interim (1xx) responses. ReverseProxy forwards them without
@@ -305,7 +305,7 @@ func (w finalOnly) WriteHeader(status int) {
 // Unwrap lets http.ResponseController reach Flush.
 func (w finalOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (p *Proxy) upstream(t target, in *rule.Inject, value string, id int64) *httputil.ReverseProxy {
+func (p *Proxy) upstream(s *session.Session, t target, in *rule.Inject, value string, id int64) *httputil.ReverseProxy {
 	finish := func(status int) {
 		// The client may already be gone; the audit row still gets its status.
 		if err := p.Store.Finish(context.Background(), id, status); err != nil {
@@ -313,7 +313,7 @@ func (p *Proxy) upstream(t target, in *rule.Inject, value string, id int64) *htt
 		}
 	}
 	rp := &httputil.ReverseProxy{
-		Transport:     p.transport(t),
+		Transport:     p.transport(s, t),
 		FlushInterval: -1,
 		ErrorLog:      p.Log,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -413,7 +413,11 @@ func reply(w http.ResponseWriter, status int, reason string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Vanguard-Lend", reason)
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "vanguard-lend: " + reason})
+	body := map[string]string{"error": "vanguard-lend: " + reason}
+	if reason == rule.ReasonNoMatch {
+		body["hint"] = "to ask the operator for this access, run: vanguard-lend request METHOD URL --reason TEXT"
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // URL returns the proxy address an agent uses, including its token.

@@ -103,9 +103,31 @@ The server keeps running until you stop it with `vanguard lend server stop` or t
 vanguard lend ui
 ```
 
-This opens a page for services, credentials, logs, agents and sessions. Log in with the operator password. The page also lists hosts that the proxy refused, so you can allow one without writing the rule by hand.
+This opens a page for services, proposals, credentials, logs, agents and sessions. Log in with the operator password. The page also lists hosts that the proxy refused, so you can allow one without writing the rule by hand.
 
 A change on the page is in force at once and is stored in the vault. It does not touch a `rules.yaml` in your project; download the current file from Settings to update that copy.
+
+## Let an agent ask for access
+
+An agent that was refused can ask you for access:
+
+```sh
+vanguard-lend request GET "https://api.example.com/v1/items/*" --secret API_TOKEN --reason "list the open items"
+```
+
+The agent names the secret and never sees its value. Tell your agent about this command, for example in `AGENTS.md`; the refusal also names it.
+
+Run `vanguard lend ui` and open **Proposals**. The page shows the exact request and warns you, for example, when the secret would go to a new host. Choose one of these:
+
+- **Allow for 1 or 8 hours.** Only the session that asked gets the access, and it ends with that session.
+- **Allow always.** This adds a rule. A later `rule apply` replaces it, so copy the rule to your own file.
+- **Deny.** The same session cannot ask for the same request again.
+
+The command waits up to 90 seconds and tells the agent your decision. In a terminal, use `vanguard lend proposal list`, `allow` and `deny`.
+
+A proposal cannot pass a `deny` rule. Write `deny` rules for everything that no agent may ever do.
+
+Open the page yourself. Do not log in through a link that an agent gives you, because it can lead to a copy of the page.
 
 ## Defaults for a directory
 
@@ -161,6 +183,8 @@ An `allow` rule without `inject` forwards the request as the agent wrote it. Rul
 | `vanguard lend secret set\|list\|delete` | Manage secrets. |
 | `vanguard lend rule apply\|show\|test` | Manage rules. |
 | `vanguard lend run [--agent NAME] [-- COMMAND]` | Start an agent behind the proxy. |
+| `vanguard-lend request METHOD URL --reason TEXT` | Ask for access, as the agent. |
+| `vanguard lend proposal list\|allow\|deny` | Decide on what agents asked for. |
 | `vanguard lend session list\|revoke` | See and end agent sessions. |
 | `vanguard lend audit` | Show the newest decisions. |
 

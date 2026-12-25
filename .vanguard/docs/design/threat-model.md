@@ -41,6 +41,9 @@ Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has n
 | T-15 | Text from an agent runs as script in the operator's page | S0 | MITIGATED | `TestPage` checks the policy; `app.js` adds text nodes only |
 | T-16 | Agent takes the login token from the browser | S1 | ACCEPTED | T-10 closes |
 | T-17 | Secret is read on the network, because its rule allows HTTP | S0 | ACCEPTED | the server offers HTTPS |
+| T-18 | Agent approves its own proposal | S0 | MITIGATED | `TestAccess`, `TestProposal` |
+| T-19 | Proposal gives access that a deny rule forbids | S0 | MITIGATED | `TestProposalCannotPassDenyRule` |
+| T-20 | Agent persuades the operator to allow a harmful proposal | S0 | ACCEPTED | an incident with an allowed proposal |
 
 Notes on the remaining risks:
 
@@ -51,6 +54,7 @@ Notes on the remaining risks:
 - **T-13**: someone who can write the vault file can put back an older copy with its older rules and secrets.
 - **T-14**: `run` asks for no password while the server runs, and an agent can edit `lend.yaml`. A hostile agent can therefore use the rules of another agent, or open a new session after its own expired or was revoked. To take access away, remove the rule or stop the server.
 - **T-16**: while the operator is logged in, a program under the same account can read the browser's memory, or show a copy of the login page. A stolen login lasts at most 2 hours. It can change rules and replace secrets but cannot read them.
+- **T-20**: the operator decides on text that an agent wrote, and web content can steer that agent. The page shows the exact request and warns when a secret goes to a new host. Write deny rules for what no agent may ever do; a proposal cannot pass them.
 
 ## Verification
 

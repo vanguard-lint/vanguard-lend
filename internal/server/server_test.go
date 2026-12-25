@@ -189,6 +189,8 @@ func TestAccess(t *testing.T) {
 		{"DELETE", "/v1/session"}, {"POST", "/v1/shutdown"},
 		{"POST", "/v1/login"}, {"DELETE", "/v1/login"}, {"GET", "/v1/rules/items"}, {"POST", "/v1/rules/items"},
 		{"PUT", "/v1/rules/items/x"}, {"DELETE", "/v1/rules/items/x"},
+		{"GET", "/v1/proposals"}, {"POST", "/v1/proposals"}, {"GET", "/v1/proposals/x"},
+		{"POST", "/v1/proposals/x/allow"}, {"POST", "/v1/proposals/x/deny"},
 	}
 	for _, r := range routes {
 		if code, _ := do(r[0], r[1], "", ""); code != http.StatusUnauthorized {

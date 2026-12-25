@@ -166,6 +166,46 @@ func Parse(raw []byte) (*Set, error) {
 	return &set, nil
 }
 
+// Validate checks one rule and returns a normalized copy.
+func Validate(r Rule) (Rule, error) {
+	r.Agents, r.Schemes, r.Hosts = slices.Clone(r.Agents), slices.Clone(r.Schemes), slices.Clone(r.Hosts)
+	r.Methods, r.Paths, r.hosts = slices.Clone(r.Methods), slices.Clone(r.Paths), nil
+	err := r.normalize()
+	return r, err
+}
+
+// With returns a set that also holds extra, after the rules of s.
+func (s *Set) With(extra []Rule) *Set {
+	if len(extra) == 0 {
+		return s
+	}
+	c := *s
+	c.Rules = slices.Concat(s.Rules, extra)
+	return &c
+}
+
+// Requests returns one request per method for the first agent, scheme, host
+// and path of a validated rule. A path prefix stands for itself.
+func (r Rule) Requests() []Request {
+	h := r.hosts[0]
+	if h.port == 0 {
+		h.port = DefaultPort(r.Schemes[0])
+	}
+	list := make([]Request, 0, len(r.Methods))
+	for _, m := range r.Methods {
+		list = append(list, Request{r.Agents[0], m, r.Schemes[0], h.host, h.port, strings.TrimSuffix(r.Paths[0], "*")})
+	}
+	return list
+}
+
+// Sends reports whether a rule attaches the secret for the destination of q.
+func (s *Set) Sends(secret string, q Request) bool {
+	return slices.ContainsFunc(s.Rules, func(r Rule) bool {
+		return r.Inject != nil && r.Inject.Secret == secret && slices.Contains(r.Schemes, q.Scheme) &&
+			slices.ContainsFunc(r.hosts, func(p hostPattern) bool { return p.match(q.Scheme, q.Host, q.Port) })
+	})
+}
+
 func (u *Upstream) normalize() error {
 	p, err := parseHostPattern(u.Host)
 	if err != nil {

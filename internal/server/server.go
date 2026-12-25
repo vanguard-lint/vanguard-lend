@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vanguard-lint/vanguard-lend/internal/ca"
+	"github.com/vanguard-lint/vanguard-lend/internal/proposal"
 	"github.com/vanguard-lint/vanguard-lend/internal/proxy"
 	"github.com/vanguard-lint/vanguard-lend/internal/rule"
 	"github.com/vanguard-lint/vanguard-lend/internal/session"
@@ -41,6 +42,7 @@ type Server struct {
 	vault     *vault.Vault
 	sessions  *session.Manager
 	logins    *session.Manager // operators signed in to the web page
+	proposals *proposal.Manager
 	ca        *ca.Authority
 	rules     atomic.Pointer[rule.Set]
 	proxyAddr string
@@ -52,7 +54,7 @@ type Server struct {
 
 // New loads rules and the CA from an unlocked vault.
 func New(ctx context.Context, v *vault.Vault, logger *log.Logger) (*Server, error) {
-	s := &Server{vault: v, sessions: session.NewManager(), logins: session.NewManager(), log: logger, stop: make(chan struct{}, 1)}
+	s := &Server{vault: v, sessions: session.NewManager(), logins: session.NewManager(), proposals: proposal.NewManager(), log: logger, stop: make(chan struct{}, 1)}
 	raw, err := v.GetSealed(ctx, rulesKey)
 	if errors.Is(err, vault.ErrNotFound) {
 		raw, err = []byte(emptyRules), nil
@@ -114,7 +116,7 @@ func IsLoopback(addr string) bool {
 func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) error {
 	s.proxyAddr = proxyListener.Addr().String()
 	p := &proxy.Proxy{
-		Sessions: s.sessions, Rules: s.rules.Load, Store: s.vault,
+		Sessions: s.sessions, Rules: s.rulesFor, Store: s.vault,
 		CA: s.ca, Transport: proxy.NewTransport, Log: s.log,
 	}
 	servers := []*http.Server{
@@ -143,7 +145,7 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 
 // Handler returns the API routes and the web page. The page, health, the
 // public CA certificate and starting a session are open; closing a session
-// needs its own token; the rest needs the operator password or a login.
+// and asking for access need a session token; the rest needs the operator password or a login.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	web.Register(mux)
@@ -154,6 +156,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/sessions", s.createSession)
 	mux.HandleFunc("DELETE /v1/session", s.closeOwnSession)
+	mux.HandleFunc("POST /v1/proposals", s.propose)
+	mux.HandleFunc("GET /v1/proposals/{id}", s.ownProposal)
 	mux.HandleFunc("DELETE /v1/login", s.logout)
 	for route, h := range map[string]http.HandlerFunc{
 		"GET /v1/secrets":               s.listSecrets,
@@ -168,6 +172,9 @@ func (s *Server) Handler() http.Handler {
 		"DELETE /v1/rules/items/{name}": s.editRule,
 		"GET /v1/sessions":              s.listSessions,
 		"DELETE /v1/sessions/{id}":      s.revokeSession,
+		"GET /v1/proposals":             s.listProposals,
+		"POST /v1/proposals/{id}/allow": s.allowProposal,
+		"POST /v1/proposals/{id}/deny":  s.denyProposal,
 		"GET /v1/audit":                 s.audit,
 		"POST /v1/shutdown":             s.shutdown,
 		"POST /v1/login":                s.login,
@@ -327,7 +334,7 @@ func (s *Server) applyRules(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	s.activate(w, r, raw)
+	s.answerActivate(w, r, raw)
 }
 
 // editRule adds, replaces or removes one rule in the stored rule file.
@@ -356,35 +363,48 @@ func (s *Server) editRule(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, http.StatusBadRequest, err)
 	default:
-		s.activate(w, r, raw)
+		s.answerActivate(w, r, raw)
 	}
 }
 
 // activate stores a rule file and makes it the one in force. The caller holds
-// writeMu.
-func (s *Server) activate(w http.ResponseWriter, r *http.Request, raw []byte) {
-	set, err := rule.Parse(raw)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
+// writeMu. The status belongs to the error.
+func (s *Server) activate(ctx context.Context, raw []byte) (set *rule.Set, status int, err error) {
+	if set, err = rule.Parse(raw); err != nil {
+		return nil, http.StatusBadRequest, err
 	}
-	stored, err := s.vault.Secrets(r.Context())
+	stored, err := s.vault.Secrets(ctx)
 	if err != nil {
-		s.internal(w, err)
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 	for _, name := range set.Secrets("") {
 		if !slices.ContainsFunc(stored, func(i vault.SecretInfo) bool { return i.Name == name }) {
-			fail(w, http.StatusBadRequest, fmt.Errorf("secret %s is not stored; run `vanguard lend secret set %s` first", name, name))
-			return
+			return nil, http.StatusBadRequest, fmt.Errorf("secret %s is not stored; run `vanguard lend secret set %s` first", name, name)
 		}
 	}
-	if err := s.vault.PutSealed(r.Context(), rulesKey, raw); err != nil {
+	if err := s.vault.PutSealed(ctx, rulesKey, raw); err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	s.rules.Store(set)
+	return set, http.StatusOK, nil
+}
+
+func (s *Server) answerActivate(w http.ResponseWriter, r *http.Request, raw []byte) {
+	set, status, err := s.activate(r.Context(), raw)
+	if err != nil {
+		s.refuse(w, status, err)
+		return
+	}
+	send(w, http.StatusOK, map[string]int{"rules": len(set.Rules)})
+}
+
+// refuse answers with err, unless it is about the server itself.
+func (s *Server) refuse(w http.ResponseWriter, status int, err error) {
+	if status == http.StatusInternalServerError {
 		s.internal(w, err)
 		return
 	}
-	s.rules.Store(set)
-	send(w, http.StatusOK, map[string]int{"rules": len(set.Rules)})
+	fail(w, status, err)
 }
 
 // TestRequest asks what the active rules decide, without sending anything.
@@ -476,10 +496,8 @@ func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) {
 
 // closeOwnSession lets `run` end its session without the operator password.
 func (s *Server) closeOwnSession(w http.ResponseWriter, r *http.Request) {
-	_, token, _ := r.BasicAuth()
-	sess := s.sessions.Lookup(token)
+	sess := s.owner(w, r)
 	if sess == nil {
-		fail(w, http.StatusUnauthorized, errors.New("unknown session"))
 		return
 	}
 	s.sessions.Revoke(sess.ID)

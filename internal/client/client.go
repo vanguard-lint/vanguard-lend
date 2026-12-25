@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/vanguard-lint/vanguard-lend/internal/proposal"
 	"github.com/vanguard-lint/vanguard-lend/internal/server"
 	"github.com/vanguard-lint/vanguard-lend/internal/session"
 	"github.com/vanguard-lint/vanguard-lend/internal/vault"
@@ -166,6 +167,36 @@ func (c *Client) Sessions(ctx context.Context) ([]session.Session, error) {
 // RevokeSession ends a session by id.
 func (c *Client) RevokeSession(ctx context.Context, id string) error {
 	_, err := c.call(ctx, c.Password, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil)
+	return err
+}
+
+// Propose asks for access. Password holds the token of the agent's session.
+func (c *Client) Propose(ctx context.Context, in server.ProposalRequest) (proposal.Proposal, error) {
+	return fetch[proposal.Proposal](c, ctx, http.MethodPost, "/v1/proposals", in)
+}
+
+// Proposal returns a proposal of the session whose token Password holds.
+func (c *Client) Proposal(ctx context.Context, id string) (proposal.Proposal, error) {
+	return fetch[proposal.Proposal](c, ctx, http.MethodGet, "/v1/proposals/"+url.PathEscape(id), nil)
+}
+
+// Proposals lists what the agents of live sessions asked for.
+func (c *Client) Proposals(ctx context.Context) ([]server.ProposalView, error) {
+	return fetch[[]server.ProposalView](c, ctx, http.MethodGet, "/v1/proposals", nil)
+}
+
+// AllowProposal gives the access that a proposal asks for.
+func (c *Client) AllowProposal(ctx context.Context, id string, in server.ProposalAllow) (proposal.Proposal, error) {
+	return fetch[proposal.Proposal](c, ctx, http.MethodPost, "/v1/proposals/"+url.PathEscape(id)+"/allow", in)
+}
+
+// DenyProposal denies a proposal or ends its temporary access.
+func (c *Client) DenyProposal(ctx context.Context, id, note string) error {
+	body, err := json.Marshal(server.ProposalDeny{Note: note})
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, c.Password, http.MethodPost, "/v1/proposals/"+url.PathEscape(id)+"/deny", body)
 	return err
 }
 

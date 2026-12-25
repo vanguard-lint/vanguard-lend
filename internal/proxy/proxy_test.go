@@ -145,7 +145,7 @@ rules:
 	}
 
 	srv := httptest.NewServer(&Proxy{
-		Sessions: f.sessions, Rules: f.rules.Load, Store: f.store,
+		Sessions: f.sessions, Rules: func(string) *rule.Set { return f.rules.Load() }, Store: f.store,
 		CA: authority, Transport: transport, Log: log.New(io.Discard, "", 0),
 	})
 	t.Cleanup(srv.Close)

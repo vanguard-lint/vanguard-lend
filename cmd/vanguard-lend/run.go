@@ -59,7 +59,12 @@ func runCmd() *cobra.Command {
 				}
 			}()
 			fmt.Fprintf(os.Stderr, "vanguard lend: session %s for agent %s, expires %s\n", grant.ID, p.Agent, stamp(grant.ExpiresAt))
-			env := launch.Env(append(os.Environ(), p.environ()...), proxy.URL(grant.ProxyAddr, grant.Token), caPath, grant.Secrets)
+			addr, err := cmd.Flags().GetString("addr")
+			if err != nil {
+				return err
+			}
+			parent := append(append(os.Environ(), p.environ()...), "VANGUARD_LEND_ADDR="+addr) // for `request`
+			env := launch.Env(parent, proxy.URL(grant.ProxyAddr, grant.Token), caPath, grant.Secrets)
 			code, err := launch.Run(p.Command, env)
 			if err != nil {
 				return err
