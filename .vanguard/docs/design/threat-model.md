@@ -44,6 +44,10 @@ Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has n
 | T-18 | Agent approves its own proposal | S0 | MITIGATED | `TestAccess`, `TestProposal` |
 | T-19 | Proposal gives access that a deny rule forbids | S0 | MITIGATED | `TestProposalCannotPassDenyRule` |
 | T-20 | Agent persuades the operator to allow a harmful proposal | S0 | ACCEPTED | an incident with an allowed proposal |
+| T-21 | MongoDB command writes, runs JavaScript or reads a collection outside the rules | S0 | MITIGATED | `TestRefused`, `TestCollections` |
+| T-22 | lend and the MongoDB server read one command differently | S0 | MITIGATED | `TestRefused`, `TestWire` |
+| T-23 | Local process without a session uses the MongoDB listener | S1 | MITIGATED | `TestSessionIsRequired` |
+| T-24 | Agent reads a secret that is stored as data in an allowed collection | S0 | ACCEPTED | rules that name fields |
 
 Notes on the remaining risks:
 
@@ -55,6 +59,7 @@ Notes on the remaining risks:
 - **T-14**: `run` asks for no password while the server runs, and an agent can edit `lend.yaml`. A hostile agent can therefore use the rules of another agent, or open a new session after its own expired or was revoked. To take access away, remove the rule or stop the server.
 - **T-16**: while the operator is logged in, a program under the same account can read the browser's memory, or show a copy of the login page. A stolen login lasts at most 2 hours. It can change rules and replace secrets but cannot read them.
 - **T-20**: the operator decides on text that an agent wrote, and web content can steer that agent. The page shows the exact request and warns when a secret goes to a new host. Write deny rules for what no agent may ever do; a proposal cannot pass them.
+- **T-24**: lend sees collections, not fields. Do not allow collections that hold keys or passwords, and give lend an account that can only read, so that a defect in lend cannot change data.
 
 ## Verification
 

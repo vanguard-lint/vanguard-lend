@@ -1,0 +1,35 @@
+# Read access to three collections of a MongoDB database.
+#
+#   vanguard-lend secret set SHOP_DB_PASSWORD
+#   vanguard-lend rule apply -f mongodb.yaml
+#   vanguard-lend run --agent coder -- sh -c 'mongosh "$VANGUARD_LEND_DB_SHOP"'
+#
+# `apply` replaces every rule, so add your other rules to this file.
+version: 1
+databases:
+  - name: shop
+    type: mongodb
+    # All members of the replica set. lend connects to no other host.
+    hosts: [db1.example.com:27017, db2.example.com:27017]
+    database: shop
+    # An account that can only read this database.
+    username: reader
+    secret: SHOP_DB_PASSWORD
+    # auth_source: admin   # the database that holds the account
+    # tls: true            # add `ca: |` with a PEM block for a private authority
+
+rules:
+  - name: shop-read
+    agents: [coder]
+    database: shop
+    commands: [find, count, distinct, aggregate, listCollections]
+    collections: [orders, items, customers]
+    effect: allow
+
+  # A deny rule wins over every allow rule that you add later.
+  - name: shop-no-keys
+    agents: ["*"]
+    database: shop
+    commands: ["*"]
+    collections: [api_keys]
+    effect: deny

@@ -13,7 +13,7 @@ bindings:
 
 # vanguard-lend design
 
-vanguard-lend lets an agent call HTTP APIs with credentials it never sees. This document is normative: code that disagrees with it is a defect.
+vanguard-lend lets an agent call HTTP APIs and read MongoDB databases with credentials it never sees. This document is normative: code that disagrees with it is a defect.
 
 ## Terms
 
@@ -26,14 +26,15 @@ vanguard-lend lets an agent call HTTP APIs with credentials it never sees. This 
 
 ## Parts
 
-The `vanguard-lend` program is both server and command line. The server opens two loopback listeners:
+The `vanguard-lend` program is both server and command line. The server opens three loopback listeners:
 
 | Listener | Default address | Used by |
 |---|---|---|
 | API | `127.0.0.1:14331` | operator commands |
-| Proxy | `127.0.0.1:14332` | agents |
+| Proxy | `127.0.0.1:14332` | agents, for HTTP |
+| MongoDB | a free port, new at each start | agents, for MongoDB |
 
-Both speak plain HTTP and carry the operator password or session tokens. The server and the client therefore refuse any address that is not loopback.
+They do not encrypt, and carry the operator password or session tokens. The server and the client therefore refuse any address that is not loopback.
 
 ## Starting and stopping the server
 
@@ -86,6 +87,7 @@ The agent environment is the operator's environment with these changes:
 - Certificate variables of common tools point to the CA certificate.
 - Loopback addresses bypass the proxy, so local development servers keep working.
 - A variable with the name of a secret from the agent's rules is set to a placeholder. A real token in the operator's shell is not inherited under that name.
+- `VANGUARD_LEND_DB_NAME` holds the connection string of each database that an allow rule opens to the agent. NAME is the name of the database in capitals, with `_` for other characters.
 - `VANGUARD_LEND_ADDR` holds the API address, for `request`.
 - `VANGUARD_LEND_PASSWORD` is removed.
 
@@ -157,6 +159,56 @@ Agents choose the text of a proposal. The server accepts printable characters on
 
 No link in the agent's output leads to an approval. The operator opens the page or runs the command, because a link from an agent could lead to a copy of the login page.
 
+## Databases
+
+The rule file can name MongoDB databases and what each agent may read there:
+
+```yaml
+databases:
+  - name: shop
+    type: mongodb
+    hosts: [db1.example.com:27017, db2.example.com:27017]
+    database: shop
+    username: reader
+    secret: SHOP_DB_PASSWORD
+rules:
+  - name: shop-read
+    agents: [coder]
+    database: shop
+    commands: [find, count]
+    collections: [orders, items]
+    effect: allow
+```
+
+The agent connects its usual client, such as `mongosh`, to the connection string in its environment. The string names the MongoDB listener and carries the session token as the application name. MongoDB clients send that name in the first message of every connection, so a connection without a live session is refused.
+
+1. **Greet.** lend answers the greeting itself. The answer describes a single server without a login, so the client neither asks for a password nor connects to other members of the replica set.
+2. **Read the command.** lend accepts one command per message in the current message format. It refuses compressed messages, older formats and commands with a repeated field name, because two readers could understand those differently.
+3. **Check the shape.** Only the commands and fields that lend knows pass. A pipeline may only have stages that read. Server-side JavaScript is refused everywhere.
+4. **Decide.** Every collection that the command names must be allowed, including those inside `$lookup`, `$graphLookup`, `$unionWith` and `$facet`. A deny rule for one of them denies the command.
+5. **Record.** The audit row holds the command, the database and the collections, never the filter.
+6. **Forward.** lend sends the command over its own connection, which it logged in with the secret. It takes a secondary member if one answers in time, and asks the server for reads that a secondary may answer. If the member in use goes down, the next command moves to another listed host. Open cursors are lost then.
+
+| Command | Rule needs |
+|---|---|
+| `find`, `count`, `distinct`, `listIndexes` | the command and the collection |
+| `aggregate` | the command and every collection it reads |
+| `listCollections` | the command; collections are not compared |
+| `getMore` | nothing more; the cursor must come from an earlier command of the session, and the rules decide on that command again |
+| `killCursors` | nothing; the cursor must come from an earlier command of the session |
+| `ping`, `buildInfo`, `endSessions` | nothing |
+
+`commands` may be `"*"` for all of these. lend knows no command that writes, so no rule can allow one. In a deny rule, `listCollections` matches only with `collections: ["*"]`.
+
+- **Hosts**: lend connects only to the listed hosts, never to other members that a server names. Without a port, 27017 applies.
+- **Login**: the server and lend prove the password to each other with SCRAM, so it is never sent. `auth_source` names the database that holds the account; the default is `admin`.
+- **Encryption**: `tls: true` turns on TLS and verifies the certificate against the system roots, or against `ca` if it is given.
+- **System collections**: `"*"` does not cover collections whose name starts with `system.`.
+- **Results**: lend passes documents on unchanged. It does not mask secrets in them and cannot hide single fields.
+- **Views**: a view reads other collections on the server. Allowing a view allows what it shows.
+
+Proposals cover HTTP only. An agent that needs another collection must ask the operator to change the rules.
+
 ## Private certificate authorities
 
 The `upstreams` list of the rule file names servers whose certificate the system does not trust:
@@ -193,6 +245,15 @@ A refused request gets a JSON body and the reason in the `X-Vanguard-Lend` heade
 | `upstream_error` | 502 | upstream cannot be reached |
 | `unreadable_encoding` | 502 | compressed response cannot be masked |
 
+A refused MongoDB command gets a MongoDB error with code 13 (`Unauthorized`) and a reason of this table, or one of these:
+
+| Reason | Cause |
+|---|---|
+| `command_not_supported` | lend does not know the command, or its form |
+| `unsafe_query` | the query runs JavaScript, writes or uses an unknown stage |
+| `wrong_database` | the command names another database |
+| `unknown_cursor` | the cursor does not belong to the session |
+
 `TRACE` returns request headers and would expose the secret. An upgraded connection is a raw stream the proxy cannot mask.
 
 ## Vault
@@ -205,7 +266,7 @@ A refused request gets a JSON body and the reason in the `X-Vanguard-Lend` heade
 
 The CA certificate lasts one year. The server replaces it at start when fewer than 30 days remain. Certificates for hosts last 24 hours.
 
-Audit rows hold time, session id, agent, method, scheme, host, path, decision, reason, rule, secret name and status. Paths are cut at 2048 bytes. Rows older than 90 days are removed when the server starts.
+Audit rows hold time, session id, agent, method, scheme, host, path, decision, reason, rule, secret name and status. Paths are cut at 2048 bytes. For a MongoDB command the method is the command, the scheme is `mongodb`, the host is the database's name in the rule file and the path holds the collections; the status is 1 if the server accepted the command. Rows older than 90 days are removed when the server starts.
 
 ## API
 

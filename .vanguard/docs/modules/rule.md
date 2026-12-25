@@ -24,6 +24,9 @@ Parses the rule file and decides each request. It does no I/O.
 - `Set.With(rules)` returns a set with more rules after its own [rule.go:With].
 - `Rule.Requests()` returns one request per method that the rule covers [rule.go:Requests].
 - `Set.Sends(secret, request)` tells whether a rule attaches the secret for that destination [rule.go:Sends].
+- `Set.DecideRead(Read) Decision` decides a database command from its command and collections [database.go:DecideRead].
+- `Set.Database(name)` returns a declared database, or nil [database.go:Database].
+- `Set.DatabasesFor(agent)` lists the databases that an allow rule opens to the agent [database.go:DatabasesFor].
 - `ValidSecretName(name)` rejects malformed names and names of common environment variables [rule.go:ValidSecretName].
 
 ## Invariants
@@ -33,6 +36,8 @@ Parses the rule file and decides each request. It does no I/O.
 - A secret is attached only by an allow rule with exactly one scheme, HTTPS unless the rule says HTTP [rule.go:validInject].
 - Deny rules win and ignore letter case in paths [rule.go:Decide, rule.go:matches].
 - All readings of a path must lead to the same rule [rule.go:Decide, path.go:pathViews].
+- A rule is for HTTP or for one declared database, never both [database.go:normalizeRead].
+- A database command is allowed only if every collection it names is allowed [database.go:DecideRead].
 - `Edit` keeps the other rules, their order and their comments [edit.go:Edit].
 
 ## Side effects
@@ -41,4 +46,4 @@ Parses the rule file and decides each request. It does no I/O.
 
 ## Verification
 
-`rule_test.go` covers matching, path spellings, rule order and rejected files. `edit_test.go` covers changes to one rule.
+`rule_test.go` covers matching, path spellings, rule order and rejected files. `edit_test.go` covers changes to one rule. `database_test.go` covers databases.

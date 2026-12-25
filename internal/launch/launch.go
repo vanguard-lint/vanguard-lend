@@ -20,6 +20,12 @@ const Placeholder = "vanguard-lend-placeholder"
 // PasswordEnv may hold the operator password. Agents never inherit it.
 const PasswordEnv = "VANGUARD_LEND_PASSWORD"
 
+// DatabaseEnv names the variable that holds the connection string of a
+// database.
+func DatabaseEnv(name string) string {
+	return "VANGUARD_LEND_DB_" + strings.NewReplacer("-", "_", ".", "_").Replace(strings.ToUpper(name))
+}
+
 // Env builds the agent environment from the parent's. caPath must come from
 // WriteCA, which also writes the curl configuration next to it.
 func Env(parent []string, proxyURL, caPath string, secrets []string) []string {

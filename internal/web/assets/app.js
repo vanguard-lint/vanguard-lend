@@ -210,8 +210,8 @@ const AUTH = { none: "Passthrough", bearer: "Bearer", basic: "Basic", header: "A
 function refused(entries, rules) {
   const found = new Map();
   for (const e of entries) {
-    if (e.reason !== "no_matching_rule") continue;
-    if (rules.some((r) => r.effect === "allow" && r.hosts.includes(e.host) && r.schemes.includes(e.scheme) && (r.agents.includes(e.agent) || r.agents.includes("*")))) continue;
+    if (e.reason !== "no_matching_rule" || e.scheme === "mongodb") continue;
+    if (rules.some((r) => r.effect === "allow" && !r.database && r.hosts.includes(e.host) && r.schemes.includes(e.scheme) && (r.agents.includes(e.agent) || r.agents.includes("*")))) continue;
     const key = `${e.agent} ${e.scheme} ${e.host}`;
     const item = found.get(key) ?? { agent: e.agent, scheme: e.scheme, host: e.host, last: e.at, count: 0, methods: new Set() };
     item.count++;
@@ -219,6 +219,35 @@ function refused(entries, rules) {
     found.set(key, item);
   }
   return [...found.values()];
+}
+
+// Changes a rule for a database. The database itself is part of the rule file.
+function databaseSheet(rule) {
+  const COMMANDS = ["find", "count", "distinct", "aggregate", "listIndexes", "listCollections"];
+  const name = input({ value: rule.name, required: true, autofocus: true });
+  const agents = input({ value: rule.agents.join(", "), required: true });
+  const collections = h("textarea", { class: "input", rows: 3, required: true, spellcheck: "false" });
+  collections.value = rule.collections.join("\n");
+  const body = [
+    field("Name", name, "Lowercase letters, digits, dot, dash and underscore."),
+    field("Agents", agents, "Names used with `run --agent`. * means every agent."),
+    choices("Access", "radio", "effect", [["allow", "Allow"], ["deny", "Deny"]], [rule.effect]),
+    choices("Commands", "checkbox", "command", COMMANDS.map((c) => [c, c]).concat([["*", "Any"]]), rule.commands),
+    field("Collections", collections, "One full name per line. * matches every collection except system ones."),
+  ];
+  const picked = (n) => body.flatMap((el) => [...el.querySelectorAll(`input[name=${n}]:checked`)]).map((el) => el.value);
+  dialog("sheet", `Edit access to ${rule.database}`, body, {
+    submit: "Save",
+    onsubmit: async () => {
+      const commands = picked("command");
+      await api("PUT", `/v1/rules/items/${seg(rule.name)}`, {
+        name: name.value.trim(), agents: words(agents.value), database: rule.database, commands: commands.includes("*") ? ["*"] : commands,
+        collections: collections.value.split("\n").map((c) => c.trim()).filter(Boolean), effect: picked("effect")[0],
+      });
+      toast(`Saved ${name.value.trim()}`);
+      render();
+    },
+  });
 }
 
 function serviceSheet(secrets, rule, seed = {}) {
@@ -292,6 +321,7 @@ async function services() {
   const [rules, secrets, entries] = await Promise.all([
     api("GET", "/v1/rules/items"), api("GET", "/v1/secrets"), api("GET", `/v1/audit?limit=${LOG_MAX}`)]);
   const found = refused(entries, rules);
+  const edit = (r) => (r.database ? databaseSheet(r) : serviceSheet(secrets, r));
   return [
     heading("Services",
       button("Add service", { onclick: () => serviceSheet(secrets) })),
@@ -302,13 +332,13 @@ async function services() {
           h("div", { class: "muted" }, `${f.agent} · ${f.count} ${f.count === 1 ? "request" : "requests"} · ${timeAgo(f.last)}`)),
         button("Add as service", { kind: "secondary", onclick: () => serviceSheet(secrets, null, { ...f, methods: f.methods.size ? [...f.methods] : ["GET"] }) }))))),
     table([
-      { title: "Service", cell: (r) => [h("button", { type: "button", class: "text-link", onclick: () => serviceSheet(secrets, r) }, r.name), h("div", { class: "mono muted" }, r.hosts.join(", "))] },
-      { title: "Allows", cell: (r) => h("div", { class: "mono break" }, r.methods.join(" ").replace("*", "ANY"), " ", h("span", { class: "muted" }, r.paths.join("  "))) },
+      { title: "Service", cell: (r) => [h("button", { type: "button", class: "text-link", onclick: () => edit(r) }, r.name), h("div", { class: "mono muted" }, r.database ? `mongodb://${r.database}` : r.hosts.join(", "))] },
+      { title: "Allows", cell: (r) => h("div", { class: "mono break" }, (r.commands ?? r.methods).join(" ").replace("*", "ANY"), " ", h("span", { class: "muted" }, (r.collections ?? r.paths).join("  "))) },
       { title: "Credential", cell: (r) => r.inject ? h("span", { class: "mono", title: AUTH[r.inject.type] }, r.inject.secret) : h("span", { class: "muted" }, "None") },
       { title: "Agents", cell: (r) => r.agents.map((a) => (a === "*" ? "All" : a)).join(", ") },
       { title: "Access", cell: (r) => r.effect === "allow" ? h("span", { class: "good" }, "Allow") : h("span", { class: "bad" }, "Deny") },
       { title: "", end: true, cell: (r) => rowMenu(r.name, [
-        { label: "Edit", onclick: () => serviceSheet(secrets, r) },
+        { label: "Edit", onclick: () => edit(r) },
         { label: "Delete", danger: true, onclick: () => confirmDelete("Delete service",
           r.effect === "allow" ? `Agents lose the access that "${r.name}" gives.` : `"${r.name}" stops blocking requests. Another rule may then allow them.`,
           "Delete", async () => { await api("DELETE", `/v1/rules/items/${seg(r.name)}`); toast(`Deleted ${r.name}`); render(); }) },

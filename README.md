@@ -34,7 +34,7 @@ Use it when an agent on your machine needs a token you would not paste into its 
 ## Principles
 
 - **The agent never holds the secret** — it gets a session token that works only at the local proxy.
-- **Deny by default** — a request passes only when a rule allows its agent, host, method and path.
+- **Deny by default** — a request passes only when a rule allows its agent, host, method and path. For MongoDB, a rule names commands and collections.
 - **Write-only secrets** — no command or API route returns a stored value.
 - **Record before sending** — a request that cannot be written to the audit log is not forwarded.
 
@@ -172,6 +172,45 @@ A server with a private certificate, such as a Kubernetes API server, needs its 
 
 An `allow` rule without `inject` forwards the request as the agent wrote it. Rules do not see query strings or request bodies, so they cannot separate operations that share one URL, such as GraphQL queries.
 
+## Read MongoDB
+
+lend can give an agent read access to chosen collections of a MongoDB database. The agent uses its normal client and never sees the password. Declare the database in the rule file, then name what may be read:
+
+```yaml
+version: 1
+databases:
+  - name: shop
+    type: mongodb
+    hosts: [db1.example.com:27017, db2.example.com:27017]
+    database: shop
+    username: reader
+    secret: SHOP_DB_PASSWORD
+rules:
+  - name: shop-read
+    agents: [coder]
+    database: shop
+    commands: [find, count]
+    collections: [orders, items]
+    effect: allow
+```
+
+Store the password, apply the rules and start the agent:
+
+```sh
+vanguard lend secret set SHOP_DB_PASSWORD
+vanguard lend rule apply -f rules.yaml
+vanguard lend run --agent coder -- claude
+```
+
+The agent finds a connection string in `VANGUARD_LEND_DB_SHOP`, for example for `mongosh`. It works only during that session.
+
+- `commands` takes `find`, `count`, `distinct`, `aggregate`, `listCollections` and `listIndexes`, or `"*"` for all of them. lend knows no command that writes.
+- An `aggregate` that joins other collections needs a rule for each of them. `countDocuments()` in `mongosh` also runs an `aggregate`.
+- `tls: true` turns on encryption. Without it, anyone on the network path can read the results, but not the password.
+- Use an account that can only read. The rules then have a second barrier behind them.
+
+An agent cannot ask for database access with `request`. Change the rule file instead. [examples/mongodb.yaml](examples/mongodb.yaml) is ready to copy.
+
 ## Command reference
 
 | Command | Use it to… |
@@ -197,10 +236,11 @@ For scripts, set the operator password in `VANGUARD_LEND_PASSWORD`. `run` remove
 - **The proxy is not a network sandbox.** A program can ignore the proxy settings and connect directly. The rules and the audit log do not cover it. It has no secret from the vault, but it can use any credential it finds on disk, such as `~/.kube/config`. Agents do this without being told to, when the proxy refuses a request.
 - **Masking is best effort.** The proxy masks the secret in responses in plain, base64, URL-escaped and JSON-escaped form. An API that returns it in another form exposes it.
 - **Some Windows programs do not work through the proxy.** Programs written in Go, such as `gh`, reject the proxy certificate. Windows PowerShell 5.1 ignores the proxy settings.
+- **Database results are not masked.** A MongoDB rule allows whole collections and cannot hide one field. Leave out every collection with a field the agent must not see.
 - **Local use only.** The server accepts loopback addresses only.
 - **No password change yet.** To change it, create a new vault and store the secrets again.
 
-Checked on Windows 11 with curl, git, Node.js 22 and Python 3.12.
+Checked on Windows 11 with curl, git, Node.js 22 and Python 3.12, and with mongosh 2.5 against a MongoDB 7 replica set.
 
 ## Learn more
 

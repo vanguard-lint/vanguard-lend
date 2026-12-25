@@ -164,8 +164,12 @@ func ruleCmd() *cobra.Command {
 	test := &cobra.Command{
 		Use:   "test METHOD URL",
 		Short: "show what the active rules decide, without sending a request",
-		Long:  "Show what the active rules decide, without sending a request.\nThe exit code is 0 for allow and 2 for deny.",
-		Args:  cobra.ExactArgs(2),
+		Long: "Show what the active rules decide, without sending a request.\n" +
+			"For a database, use a command and mongodb://NAME/COLLECTION.\n" +
+			"The exit code is 0 for allow and 2 for deny.",
+		Example: "  vanguard lend rule test --agent coder GET https://api.example.com/v1/items\n" +
+			"  vanguard lend rule test --agent coder find mongodb://shop/orders",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			q, err := testRequest(agent, args[0], args[1])
 			if err != nil {
@@ -199,8 +203,11 @@ func testRequest(agent, method, raw string) (server.TestRequest, error) {
 	if err != nil {
 		return server.TestRequest{}, err
 	}
+	if u.Scheme == "mongodb" && u.Host != "" {
+		return server.TestRequest{Agent: agent, Method: method, Scheme: u.Scheme, Host: u.Host, Path: u.Path}, nil
+	}
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
-		return server.TestRequest{}, fmt.Errorf("%q is not an http or https URL", raw)
+		return server.TestRequest{}, fmt.Errorf("%q is not an http, https or mongodb URL", raw)
 	}
 	port := rule.DefaultPort(u.Scheme)
 	if p := u.Port(); p != "" {

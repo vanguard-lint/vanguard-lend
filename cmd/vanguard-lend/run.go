@@ -20,6 +20,7 @@ func runCmd() *cobra.Command {
 		Use:   "run [--agent NAME] [-- COMMAND [ARG...]]",
 		Short: "start an agent whose requests go through the proxy",
 		Long: "Start an agent whose HTTP requests go through the proxy.\n" +
+			"Each database that the rules open has its connection string in VANGUARD_LEND_DB_NAME.\n" +
 			"The session ends when the command exits. The exit code is the command's own.\n\n" +
 			"The agent and the command may come from lend.yaml in this directory or a parent:\n\n" +
 			"  agent: coder\n  command: [claude]",
@@ -64,6 +65,11 @@ func runCmd() *cobra.Command {
 				return err
 			}
 			parent := append(append(os.Environ(), p.environ()...), "VANGUARD_LEND_ADDR="+addr) // for `request`
+			for _, d := range grant.Databases {
+				name := launch.DatabaseEnv(d.Name)
+				fmt.Fprintf(os.Stderr, "vanguard lend: database %s in %s\n", d.Name, name)
+				parent = append(parent, name+"="+d.URL)
+			}
 			env := launch.Env(parent, proxy.URL(grant.ProxyAddr, grant.Token), caPath, grant.Secrets)
 			code, err := launch.Run(p.Command, env)
 			if err != nil {

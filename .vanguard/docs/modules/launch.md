@@ -14,6 +14,7 @@ Builds the agent environment and runs the agent command.
 ## Interface
 
 - `Env(parent, proxyURL, caPath, secrets)` returns the agent environment [launch.go:Env].
+- `DatabaseEnv(name)` returns the variable that holds the connection string of a database [launch.go:DatabaseEnv].
 - `WriteCA(path, pem)` writes the CA certificate and a curl configuration [launch.go:WriteCA].
 - `Run(argv, env)` starts the command and returns its exit code [launch.go:Run].
 - `StartBackground(argv, env, dir, input, log)` starts a process that outlives its parent [launch.go:StartBackground].

@@ -100,7 +100,7 @@ func TestOperatorFlow(t *testing.T) {
 	if raw, err := c.Rules(ctx); err != nil || string(raw) != rules {
 		t.Fatalf("a rejected file replaced the rules: %q, %v", raw, err)
 	}
-	wantErr(t, c.DeleteSecret(ctx, "TOKEN"), "used by a rule")
+	wantErr(t, c.DeleteSecret(ctx, "TOKEN"), "used by the rule file")
 
 	got, err := c.TestRules(ctx, server.TestRequest{Agent: "coder", Method: "GET", Scheme: "https", Host: "api.github.com", Port: 443, Path: "/user"})
 	if err != nil || !got.Allow || got.Secret != "TOKEN" {

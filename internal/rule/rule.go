@@ -1,5 +1,5 @@
 // Package rule parses the rule file and decides whether an agent may send a
-// request, and which secret the proxy attaches to it.
+// request or a database command, and which secret the proxy attaches to it.
 package rule
 
 import (
@@ -35,6 +35,7 @@ type Set struct {
 	Version   int        `yaml:"version"`
 	Default   string     `yaml:"default,omitempty"`
 	Upstreams []Upstream `yaml:"upstreams,omitempty"`
+	Databases []Database `yaml:"databases,omitempty"`
 	Rules     []Rule     `yaml:"rules"`
 }
 
@@ -48,16 +49,20 @@ type Upstream struct {
 	roots *x509.CertPool
 }
 
-// Rule matches a request on every listed dimension.
+// Rule matches a request on every listed dimension. A rule that names a
+// database matches database commands and no HTTP request.
 type Rule struct {
-	Name    string   `yaml:"name" json:"name"`
-	Agents  []string `yaml:"agents" json:"agents"`
-	Schemes []string `yaml:"schemes,omitempty" json:"schemes,omitempty"`
-	Hosts   []string `yaml:"hosts" json:"hosts"`
-	Methods []string `yaml:"methods" json:"methods"`
-	Paths   []string `yaml:"paths" json:"paths"`
-	Effect  string   `yaml:"effect" json:"effect"`
-	Inject  *Inject  `yaml:"inject,omitempty" json:"inject,omitempty"`
+	Name        string   `yaml:"name" json:"name"`
+	Agents      []string `yaml:"agents" json:"agents"`
+	Schemes     []string `yaml:"schemes,omitempty" json:"schemes,omitempty"`
+	Hosts       []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Methods     []string `yaml:"methods,omitempty" json:"methods,omitempty"`
+	Paths       []string `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Database    string   `yaml:"database,omitempty" json:"database,omitempty"`
+	Commands    []string `yaml:"commands,omitempty" json:"commands,omitempty"`
+	Collections []string `yaml:"collections,omitempty" json:"collections,omitempty"`
+	Effect      string   `yaml:"effect" json:"effect"`
+	Inject      *Inject  `yaml:"inject,omitempty" json:"inject,omitempty"`
 
 	hosts []hostPattern
 }
@@ -152,11 +157,23 @@ func Parse(raw []byte) (*Set, error) {
 			return nil, fmt.Errorf("upstream %q is listed twice", u.Host)
 		}
 	}
+	for i := range set.Databases {
+		d := &set.Databases[i]
+		if err := d.normalize(); err != nil {
+			return nil, fmt.Errorf("database %d (%q): %w", i+1, d.Name, err)
+		}
+		if set.Database(d.Name) != d {
+			return nil, fmt.Errorf("database %q is listed twice", d.Name)
+		}
+	}
 	seen := map[string]bool{}
 	for i := range set.Rules {
 		r := &set.Rules[i]
 		if err := r.normalize(); err != nil {
 			return nil, fmt.Errorf("rule %d (%q): %w", i+1, r.Name, err)
+		}
+		if r.Database != "" && set.Database(r.Database) == nil {
+			return nil, fmt.Errorf("rule %q: database %q is not in the databases list", r.Name, r.Database)
 		}
 		if seen[r.Name] {
 			return nil, fmt.Errorf("rule name %q is used twice", r.Name)
@@ -245,16 +262,23 @@ func (r *Rule) normalize() error {
 	if r.Effect != Allow && r.Effect != Deny {
 		return fmt.Errorf("effect must be %q or %q, got %q", Allow, Deny, r.Effect)
 	}
-	for field, values := range map[string][]string{
-		"agents": r.Agents, "hosts": r.Hosts, "methods": r.Methods, "paths": r.Paths,
-	} {
-		if len(values) == 0 {
-			return fmt.Errorf("%s is required", field)
-		}
+	if len(r.Agents) == 0 {
+		return errors.New("agents is required")
 	}
 	for _, a := range r.Agents {
 		if a != "*" && !namePattern.MatchString(a) {
 			return fmt.Errorf("agent %q must be \"*\" or match %s", a, namePattern)
+		}
+	}
+	if r.Database != "" {
+		return r.normalizeRead()
+	}
+	if len(r.Commands)+len(r.Collections) > 0 {
+		return errors.New("commands and collections need database")
+	}
+	for field, values := range map[string][]string{"hosts": r.Hosts, "methods": r.Methods, "paths": r.Paths} {
+		if len(values) == 0 {
+			return fmt.Errorf("%s is required", field)
 		}
 	}
 	if len(r.Schemes) == 0 {
@@ -471,8 +495,8 @@ func (s *Set) HasAgent(agent string) bool {
 	})
 }
 
-// Secrets returns the sorted secret names used by rules. An empty agent
-// selects every rule.
+// Secrets returns the sorted secret names that rules attach for an agent. An
+// empty agent selects every rule and every database.
 func (s *Set) Secrets(agent string) []string {
 	names := []string{}
 	for _, r := range s.Rules {
@@ -481,6 +505,13 @@ func (s *Set) Secrets(agent string) []string {
 		}
 		if agent == "" || slices.Contains(r.Agents, agent) || slices.Contains(r.Agents, "*") {
 			names = append(names, r.Inject.Secret)
+		}
+	}
+	if agent == "" {
+		for _, d := range s.Databases {
+			if !slices.Contains(names, d.Secret) {
+				names = append(names, d.Secret)
+			}
 		}
 	}
 	slices.Sort(names)

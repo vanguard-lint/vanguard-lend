@@ -1,4 +1,4 @@
-// Package server runs the operator API and the proxy listener.
+// Package server runs the operator API and the listeners for agents.
 package server
 
 import (
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vanguard-lint/vanguard-lend/internal/ca"
+	"github.com/vanguard-lint/vanguard-lend/internal/mongo"
 	"github.com/vanguard-lint/vanguard-lend/internal/proposal"
 	"github.com/vanguard-lint/vanguard-lend/internal/proxy"
 	"github.com/vanguard-lint/vanguard-lend/internal/rule"
@@ -46,6 +47,7 @@ type Server struct {
 	ca        *ca.Authority
 	rules     atomic.Pointer[rule.Set]
 	proxyAddr string
+	mongoAddr string
 	log       *log.Logger
 	stop      chan struct{} // receives one value per shutdown request
 
@@ -119,21 +121,29 @@ func (s *Server) Serve(ctx context.Context, api, proxyListener net.Listener) err
 		Sessions: s.sessions, Rules: s.rulesFor, Store: s.vault,
 		CA: s.ca, Transport: proxy.NewTransport, Log: s.log,
 	}
+	databases, err := Listen("127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer databases.Close()
+	s.mongoAddr = databases.Addr().String()
+	gateway := &mongo.Gateway{Sessions: s.sessions, Rules: s.rulesFor, Store: s.vault, Log: s.log}
 	servers := []*http.Server{
 		{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, ErrorLog: s.log},
 		{Handler: p, ReadHeaderTimeout: 30 * time.Second, ErrorLog: s.log},
 	}
-	failed := make(chan error, len(servers))
+	failed := make(chan error, len(servers)+1)
+	go func() { failed <- gateway.Serve(databases) }()
 	for i, l := range []net.Listener{api, proxyListener} {
 		go func() { failed <- servers[i].Serve(l) }()
 	}
-	var err error
 	select {
 	case <-ctx.Done():
 	case <-s.stop:
 	case err = <-failed:
 	}
 	_ = servers[1].Close()
+	gateway.Close()
 	// Let the API deliver its last answer, which may be the one to shutdown.
 	grace, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -291,7 +301,7 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if slices.Contains(s.rules.Load().Secrets(""), name) {
-		fail(w, http.StatusConflict, fmt.Errorf("%s is used by a rule; remove it from the rules first", name))
+		fail(w, http.StatusConflict, fmt.Errorf("%s is used by the rule file; remove it there first", name))
 		return
 	}
 	switch err := s.vault.DeleteSecret(r.Context(), name); {
@@ -408,6 +418,8 @@ func (s *Server) refuse(w http.ResponseWriter, status int, err error) {
 }
 
 // TestRequest asks what the active rules decide, without sending anything.
+// With scheme mongodb the method is a command, the host a database of the rule
+// file and the path a collection.
 type TestRequest struct {
 	Agent  string `json:"agent"`
 	Method string `json:"method"`
@@ -431,7 +443,17 @@ func (s *Server) testRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	d := s.rules.Load().Decide(rule.Request(in))
+	set := s.rules.Load()
+	var d rule.Decision
+	if in.Scheme == "mongodb" {
+		q := rule.Read{Agent: in.Agent, Database: in.Host, Command: in.Method}
+		if name := strings.TrimPrefix(in.Path, "/"); name != "" {
+			q.Collections = []string{name}
+		}
+		d = set.DecideRead(q)
+	} else {
+		d = set.Decide(rule.Request(in))
+	}
 	out := TestResult{Allow: d.Allow, Rule: d.Rule, Reason: d.Reason}
 	if d.Inject != nil {
 		out.Secret = d.Inject.Secret
@@ -447,11 +469,18 @@ type SessionRequest struct {
 
 // SessionGrant is everything `run` needs to start an agent.
 type SessionGrant struct {
-	ID        string    `json:"id"`
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
-	ProxyAddr string    `json:"proxy_addr"`
-	Secrets   []string  `json:"secrets"` // names only
+	ID        string          `json:"id"`
+	Token     string          `json:"token"`
+	ExpiresAt time.Time       `json:"expires_at"`
+	ProxyAddr string          `json:"proxy_addr"`
+	Secrets   []string        `json:"secrets"` // names only
+	Databases []DatabaseGrant `json:"databases"`
+}
+
+// DatabaseGrant opens one database. The URL holds the session token.
+type DatabaseGrant struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +508,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, sess := s.sessions.Create(in.Agent, ttl)
-	send(w, http.StatusCreated, SessionGrant{sess.ID, token, sess.ExpiresAt, s.proxyAddr, rules.Secrets(in.Agent)})
+	grant := SessionGrant{sess.ID, token, sess.ExpiresAt, s.proxyAddr, rules.Secrets(in.Agent), []DatabaseGrant{}}
+	for _, name := range rules.DatabasesFor(in.Agent) {
+		grant.Databases = append(grant.Databases, DatabaseGrant{name, mongo.URL(s.mongoAddr, token, rules.Database(name))})
+	}
+	send(w, http.StatusCreated, grant)
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, _ *http.Request) {
