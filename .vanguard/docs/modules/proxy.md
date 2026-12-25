@@ -21,6 +21,7 @@ Receives agent traffic, applies the rules, attaches secrets and masks responses.
 ## Invariants
 
 - No tunnel opens to a destination that no allow rule names [proxy.go:connect].
+- Plain HTTP inside a tunnel is decided with scheme `http`, never as HTTPS [proxy.go:connect].
 - Each request inside a tunnel must name the tunnel's host [proxy.go:serveTunnel].
 - The session is checked for every request, and its end cancels open ones [proxy.go:decide, proxy.go:forward].
 - The audit row exists before the upstream receives the request [proxy.go:forward].

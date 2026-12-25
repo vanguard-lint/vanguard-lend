@@ -26,7 +26,7 @@ Parses the rule file and decides each request. It does no I/O.
 
 - Unknown keys, extra documents and missing fields are errors [rule.go:Parse, rule.go:normalize].
 - The default is always deny; a file cannot change it [rule.go:Parse].
-- A secret is attached only by an allow rule limited to HTTPS [rule.go:validInject].
+- A secret is attached only by an allow rule with exactly one scheme, HTTPS unless the rule says HTTP [rule.go:validInject].
 - Deny rules win and ignore letter case in paths [rule.go:Decide, rule.go:matches].
 - All readings of a path must lead to the same rule [rule.go:Decide, path.go:pathViews].
 - `Edit` keeps the other rules, their order and their comments [edit.go:Edit].

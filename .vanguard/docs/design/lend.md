@@ -94,7 +94,7 @@ A session lasts 8 hours by default and between 1 minute and 24 hours by choice. 
 ## Handling a request
 
 1. **Authenticate.** The proxy reads the session token from `Proxy-Authorization`. A missing, unknown or expired token gets status 407.
-2. **Open the tunnel.** For HTTPS the client sends `CONNECT host:port`. The proxy refuses with 403 unless an allow rule names this agent and destination. Otherwise it completes the TLS handshake with a certificate for that host, signed by the local CA.
+2. **Open the tunnel.** For HTTPS the client sends `CONNECT host:port`. The proxy refuses with 403 unless an allow rule names this agent and destination. Otherwise it completes the TLS handshake with a certificate for that host, signed by the local CA. Some clients open a tunnel for plain HTTP too. The proxy recognizes this by the first byte and decides those requests with scheme `http`.
 3. **Check the request.** Inside the tunnel the `Host` header must name the tunnel's destination. The session is checked again for every request.
 4. **Decide.** The rules decide as described below.
 5. **Read the secret**, if the rule attaches one.
@@ -118,7 +118,7 @@ A request is described by agent, method, scheme, host, port and escaped path. Qu
 
 A host without a port matches the default port of the scheme only. `*.example.com` matches every subdomain and not `example.com`.
 
-A rule may attach a secret only when its scheme is HTTPS.
+A rule that attaches a secret names exactly one scheme. The default is HTTPS. With `schemes: [http]` the secret travels in clear text between the proxy and the server, so the operator must write it out. A rule for both schemes is refused, because the agent could then choose clear text.
 
 ## Private certificate authorities
 

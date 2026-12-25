@@ -40,6 +40,7 @@ Severity runs from S0 (a secret is exposed) to S2 (limited effect). `OPEN` has n
 | T-14 | Local process or agent starts a session under any agent name | S1 | ACCEPTED | agents get separate accounts |
 | T-15 | Text from an agent runs as script in the operator's page | S0 | MITIGATED | `TestPage` checks the policy; `app.js` adds text nodes only |
 | T-16 | Agent takes the login token from the browser | S1 | ACCEPTED | T-10 closes |
+| T-17 | Secret is read on the network, because its rule allows HTTP | S0 | ACCEPTED | the server offers HTTPS |
 
 Notes on the remaining risks:
 

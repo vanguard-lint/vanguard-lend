@@ -147,7 +147,7 @@ func TestParseRejects(t *testing.T) {
 		"inner path wildcard":  replace("/*", "/a/*/b"),
 		"path dot segment":     replace("/*", "/a/../b"),
 		"unknown effect":       replace("effect: allow", "effect: ask"),
-		"secret in clear text": rule(", schemes: [http], inject: {type: bearer, secret: TOKEN}"),
+		"secret, two schemes":  rule(", schemes: [https, http], inject: {type: bearer, secret: TOKEN}"),
 		"deny with inject":     strings.Replace(rule(", inject: {type: bearer, secret: TOKEN}"), "effect: allow", "effect: deny", 1),
 		"lower-case secret":    rule(", inject: {type: bearer, secret: token}"),
 		"reserved secret name": rule(", inject: {type: bearer, secret: PATH}"),

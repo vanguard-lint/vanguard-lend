@@ -267,8 +267,10 @@ func (r *Rule) validInject() error {
 	if r.Effect != Allow {
 		return errors.New("inject needs effect allow")
 	}
-	if !slices.Equal(r.Schemes, []string{"https"}) {
-		return errors.New("inject needs schemes [https]: a secret never travels in clear text")
+	// With both schemes the agent could pick clear text for a secret that is
+	// meant to travel encrypted.
+	if len(r.Schemes) != 1 {
+		return errors.New("inject needs exactly one scheme: [https], or [http] to send the secret in clear text")
 	}
 	if err := ValidSecretName(in.Secret); err != nil {
 		return err

@@ -44,6 +44,7 @@ const (
 	handshakeTimeout = 10 * time.Second
 	headerTimeout    = 30 * time.Second
 	maxAuditPath     = 2048
+	tlsHandshake     = 0x16 // first byte of a TLS connection
 )
 
 // Store is the part of the vault the proxy needs.
@@ -163,7 +164,8 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, s *session.Sessi
 		reply(w, http.StatusBadRequest, ReasonBadRequest)
 		return
 	}
-	if !p.Rules().Reachable(s.Agent, "https", t.host, t.port) {
+	rules := p.Rules()
+	if !rules.Reachable(s.Agent, "https", t.host, t.port) && !rules.Reachable(s.Agent, "http", t.host, t.port) {
 		p.deny(w, r, s, t, "", rule.Decision{Reason: rule.ReasonNoMatch})
 		return
 	}
@@ -176,12 +178,28 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, s *session.Sessi
 		conn.Close()
 		return
 	}
-	p.serveTunnel(&bufferedConn{Conn: conn, r: buf.Reader}, s, t)
+	client := &bufferedConn{Conn: conn, r: buf.Reader}
+	// Some clients, such as fetch in Node, open a tunnel for plain HTTP too.
+	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	first, err := client.r.Peek(1)
+	if err != nil {
+		conn.Close()
+		return
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	if first[0] != tlsHandshake {
+		t.scheme = "http"
+		p.serveTunnel(client, s, t)
+		return
+	}
+	if tlsConn := p.handshake(client, s, t); tlsConn != nil {
+		p.serveTunnel(tlsConn, s, t)
+	}
 }
 
-// serveTunnel terminates TLS with a certificate for the requested host and
-// serves the requests inside the tunnel.
-func (p *Proxy) serveTunnel(conn net.Conn, s *session.Session, t target) {
+// handshake terminates TLS with a certificate for the requested host. It
+// returns nil after a failure.
+func (p *Proxy) handshake(conn net.Conn, s *session.Session, t target) net.Conn {
 	tlsConn := tls.Server(conn, &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"http/1.1"},
@@ -194,9 +212,14 @@ func (p *Proxy) serveTunnel(conn net.Conn, s *session.Session, t target) {
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		p.Log.Printf("tls handshake with agent %s for %s failed: %v", s.Agent, t.host, err)
 		conn.Close()
-		return
+		return nil
 	}
-	l := newSingleListener(tlsConn)
+	return tlsConn
+}
+
+// serveTunnel serves the requests inside a tunnel.
+func (p *Proxy) serveTunnel(conn net.Conn, s *session.Session, t target) {
+	l := newSingleListener(conn)
 	srv := &http.Server{
 		ReadHeaderTimeout: headerTimeout,
 		ErrorLog:          p.Log,
@@ -208,7 +231,7 @@ func (p *Proxy) serveTunnel(conn net.Conn, s *session.Session, t target) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// The rule was matched against the tunnel host, so the request
 			// must name the same one.
-			if inner, ok := parseTarget("https", r.Host); !ok || inner != t || r.URL.IsAbs() {
+			if inner, ok := parseTarget(t.scheme, r.Host); !ok || inner != t || r.URL.IsAbs() {
 				p.deny(w, r, s, t, r.URL.EscapedPath(), rule.Decision{Reason: ReasonHostMismatch})
 				return
 			}

@@ -112,6 +112,7 @@ rules:
   - {name: missing, agents: [coder], hosts: ["api.test:%[1]s"], methods: [GET], paths: [/missing], effect: allow, inject: {type: bearer, secret: ABSENT}}
   - {name: open, agents: [coder], hosts: ["api.test:%[1]s"], methods: ["*"], paths: [/open/*], effect: allow}
   - {name: plain, agents: [coder], schemes: [http], hosts: [plain.test], methods: [GET], paths: [/*], effect: allow}
+  - {name: clear, agents: [coder], schemes: [http], hosts: ["plain.test:8081"], methods: [GET], paths: [/v1/*], effect: allow, inject: {type: bearer, secret: TOKEN}}
 `, port))
 	if err != nil {
 		t.Fatal(err)
@@ -268,6 +269,76 @@ func TestDenied(t *testing.T) {
 		resp, _ := f.do(t, "GET", strings.Replace(f.upstream, "https", "http", 1)+"/v1/x", nil)
 		f.wantDenied(t, resp, rule.ReasonNoMatch)
 	})
+}
+
+// Clients send plain HTTP either straight to the proxy or, like fetch in Node,
+// through a tunnel. The rules must hold for both.
+func TestSecretOverPlainHTTP(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("Authorization"))
+	})
+	direct := f.client
+	for name, client := range map[string]*http.Client{"direct": direct, "tunnel": f.plainTunnel(t)} {
+		t.Run(name, func(t *testing.T) {
+			f.client = client
+			resp, body := f.do(t, "GET", "http://plain.test:8081/v1/x", http.Header{"Authorization": {"placeholder"}})
+			if got := (<-f.hits).Header.Get("Authorization"); got != "Bearer "+secretValue {
+				t.Fatalf("the upstream received %q", got)
+			}
+			if resp.StatusCode != 200 || strings.Contains(body, secretValue) {
+				t.Fatalf("got %d %q", resp.StatusCode, body)
+			}
+			if e := f.store.last(); e.Scheme != "http" || e.Secret != "TOKEN" || e.Rule != "clear" {
+				t.Fatalf("audit = %+v", e)
+			}
+			resp, _ = f.do(t, "GET", "http://plain.test:8081/admin", nil)
+			f.wantDenied(t, resp, rule.ReasonNoMatch)
+			resp, _ = f.do(t, "POST", "http://plain.test:8081/v1/x", nil)
+			f.wantDenied(t, resp, rule.ReasonNoMatch)
+		})
+	}
+	t.Run("tunnel to an https rule", func(t *testing.T) {
+		f.client = f.plainTunnel(t)
+		resp, _ := f.do(t, "GET", strings.Replace(f.upstream, "https", "http", 1)+"/v1/x", nil)
+		f.wantDenied(t, resp, rule.ReasonNoMatch)
+	})
+	t.Run("other host inside the tunnel", func(t *testing.T) {
+		f.client = f.plainTunnel(t)
+		req, _ := http.NewRequest("GET", "http://plain.test:8081/v1/x", nil)
+		req.Host = "other.test"
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		f.wantDenied(t, resp, ReasonHostMismatch)
+	})
+}
+
+// plainTunnel returns a client that sends plain HTTP through CONNECT.
+func (f *fixture) plainTunnel(t *testing.T) *http.Client {
+	u, err := url.Parse(f.proxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, _ := u.User.Password()
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, u.Host)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n",
+			addr, addr, basic(u.User.Username(), password)); err != nil {
+			return nil, err
+		}
+		status := make([]byte, len("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		if _, err := io.ReadFull(conn, status); err != nil || !strings.Contains(string(status), " 200 ") {
+			return nil, fmt.Errorf("tunnel: %q, %v", status, err)
+		}
+		return conn, nil
+	}}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
 }
 
 func TestUnlistedHostGetsNoTunnel(t *testing.T) {

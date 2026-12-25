@@ -135,7 +135,7 @@ A rule matches when every listed field matches. A matching `deny` rule wins over
 | `methods` | HTTP methods, or `"*"` |
 | `paths` | exact path, or a prefix ending in `*` |
 | `effect` | `allow` or `deny` |
-| `schemes` | optional; default `[https]` |
+| `schemes` | optional; `[https]` (default) or `[http]` |
 | `inject` | optional; the secret to attach |
 
 `inject` has three types:
@@ -143,6 +143,8 @@ A rule matches when every listed field matches. A matching `deny` rule wins over
 - `bearer` sends `Authorization: Bearer <secret>`.
 - `basic` sends `Authorization: Basic` with `username` and the secret.
 - `header` sends the header named in `header`, with an optional `prefix` before the secret.
+
+For a server without HTTPS, write `schemes: [http]`. Anyone on the network path can then read the secret, so use this only if the server offers no HTTPS.
 
 A server with a private certificate, such as a Kubernetes API server, needs its certificate authority in the same file. [examples/kubernetes.yaml](examples/kubernetes.yaml) shows read-only access to a cluster.
 

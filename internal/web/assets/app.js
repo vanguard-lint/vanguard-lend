@@ -239,7 +239,8 @@ function serviceSheet(secrets, rule, seed = {}) {
   const secretField = field("Credential", secret, names.size === 0 ? "No credential is stored. Add one on the Credentials page first." : undefined);
   const usernameField = field("Username", username);
   const headerFields = h("div", { class: "pair" }, field("Header name", header), field("Prefix", prefix));
-  const auth = h("div", { class: "group" }, field("Authentication", type, "What the proxy attaches. Passthrough forwards the request unchanged."), secretField, usernameField, headerFields);
+  const clear = h("p", { class: "warn" }, "Over HTTP anyone on the network path can read this credential. Use HTTPS if the server supports it.");
+  const auth = h("div", { class: "group" }, field("Authentication", type, "What the proxy attaches. Passthrough forwards the request unchanged."), secretField, clear, usernameField, headerFields);
 
   const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
   const extra = r.methods.filter((m) => m !== "*" && !METHODS.includes(m));
@@ -258,6 +259,7 @@ function serviceSheet(secrets, rule, seed = {}) {
     const kind = type.value;
     auth.hidden = picked("effect")[0] !== "allow";
     secretField.hidden = kind === "none";
+    clear.hidden = kind === "none" || !picked("scheme").includes("http");
     usernameField.hidden = kind !== "basic";
     headerFields.hidden = kind !== "header";
   }

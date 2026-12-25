@@ -18,7 +18,7 @@ Normative design: `.vanguard/docs/design/lend.md`. Threat register: `.vanguard/d
 - A request without a matching allow rule never reaches the upstream.
 - The audit row is written before the request is forwarded.
 - Both listeners bind to loopback addresses only.
-- A secret is attached only to HTTPS requests.
+- A secret travels in clear text only if its rule says `schemes: [http]`.
 
 ## Working rules
 
